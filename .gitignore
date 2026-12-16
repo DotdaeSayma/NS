@@ -9,7 +9,7 @@ mission-data.json
 data-records.json
 clan-rewards.json
 # Locales
-evidencia-*.jpg
+evidencia-*
 *.log
 __pycache__/
 .DS_Store
