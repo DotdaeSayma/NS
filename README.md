@@ -1,0 +1,87 @@
+# Ninja Saga local
+
+Servidor privado de un solo jugador, corriendo en esta Mac con Ruffle. Nada sale a internet.
+
+## Instalar
+
+Este repo trae solo el lanzador, el panel y las herramientas. El juego (SWF y servidor AMF) es de
+[shenjai47/NinjaSaga](https://github.com/shenjai47/NinjaSaga) y no se incluye; `setup.sh` lo clona
+en `upstream/`, le aplica `patches/upstream-server.patch`, repite los cambios a los SWF y baja Ruffle.
+
+```bash
+sh setup.sh
+```
+
+Necesita git, node/npm y python3. La partida (`upstream/server/characters.json`) no está en el repo.
+
+## Usar
+
+```bash
+node ns.mjs
+```
+
+- Juego: http://localhost:8081/
+- Panel para editar valores: http://localhost:8081/admin
+
+En el panel cambias tokens, emblema, oro, nivel y demás. Al guardar, el servidor se reinicia solo. Recarga la pestaña del juego para ver los cambios.
+
+## Qué hay aquí
+
+| Ruta | Qué es |
+|---|---|
+| `ns.mjs` | Lanzador. Sirve el juego y el panel en el puerto 8081 y arranca el servidor AMF (puerto 8080). |
+| `config.json` | Emblema y tokens de la cuenta. |
+| `ui/` | Página del juego (`play.html`) y panel (`admin.html`). |
+| `upstream/` | Clon de [shenjai47/NinjaSaga](https://github.com/shenjai47/NinjaSaga) con los SWF y el servidor AMF. |
+| `upstream/server/characters.json` | Partida guardada. `characters.upstream-original.json` es la copia original. |
+| `vendor/package/` | Ruffle 0.8.0 (emulador de Flash) bajado de npm. |
+
+## Cosas que conviene saber
+
+- **Sin `hosts` ni certificados.** `play.html` usa `urlRewriteRules` de Ruffle para mandar a `localhost:8081` todo lo que el cliente pide a `ninjasaga.cc` o a su ruta de desarrollo `https://localhost/Ninja Saga/`.
+- **Los tokens del HUD son de la cuenta, no del personaje.** El cliente los recibe al iniciar sesión y los descuenta él mismo, así que al reiniciar vuelven al valor del panel.
+- **El nivel sale de la XP.** El panel convierte el nivel a XP con la misma fórmula del cliente.
+- **No edites `characters.json` a mano con el servidor corriendo.** El servidor guarda desde memoria y pisa el archivo. Usa el panel o detén `ns.mjs` antes.
+- **Cambios al upstream.** Solo dos líneas en `upstream/server/index.js` para leer emblema y tokens de variables de entorno (`git -C upstream diff`).
+- **Parche multi-personaje.** `upstream/server/chardata.js` guardaba puntos, jutsus, equipo y compras siempre en el primer personaje. Ahora usa el personaje activo (`activeKey`). El original está en `chardata.js.antes-fix-activo`.
+- **Combate.** El `code_library.swf` del upstream traía dos trampas (modo dios y muerte de un golpe). Se cambian con `python3 tools-combate.py normal | trampas | estado`; después hay que recargar la pestaña del juego. La copia original con trampas es `code_library.con-trampas.swf`. El daño base de los enemigos es bajo por diseño (`nivel × 1.2 a 2.4`); `python3 tools-combate.py enemigos <N>` multiplica por N (1 = original) el daño de cada acción enemiga en `Enemy.setBattleAction`.
+- **Mejora de jutsus.** Cada nivel de un jutsu (Evasion II, III...) es un jutsu distinto y el juego solo deja mejorar si tienes un único nivel de la cadena. `chardata.js` ahora reemplaza el nivel anterior al mejorar, usando `upstream/server/skill-upgrades.json` (se regenera con `python3 tools-skill-upgrades.py`).
+- **Barra de jutsus.** El cliente manda los jutsus equipados como objeto `{"0": "skill13", ...}` y `setEquip` solo los guardaba si llegaban como lista, así que la barra nunca se guardaba. Ya acepta ambas formas.
+- `caddy.exe`, `flashplayer_32_sa_debug.exe` y `server/cek-koneksi.js` del upstream no se usan.
+
+## Datos reales de los jutsus
+
+`python3 tools-skill-data.py` lee el bytecode de `data_library_en.swf` y genera `skill-data.json`
+(cada jutsu con daño, CP, enfriamiento, nivel y efecto con cantidad y duración), `item-data.json`
+(armas, back items y sets con sus efectos) y `pet-data.json` (mascotas con sus habilidades). Sirve para comparar jutsus con números y no solo con la descripción.
+
+El daño por turno lo calcula `BattleProcessor.checkRestore` recorriendo cada estado activo del
+objetivo, casi siempre como porcentaje de la vida máxima. Estados distintos se suman; dos jutsus
+que ponen el mismo estado (por ejemplo dos de `burning`) no.
+
+## Cambiar los efectos de un objeto
+
+`python3 tools-item-effects.py <id> <tipo>=<cantidad> ...` reemplaza la lista de efectos pasivos de
+un arma, back item o set en `data_library_en.swf`. Ejemplo aplicado al S1 Helianthus:
+
+    python3 tools-item-effects.py back530 add_hp_amount_present=10 add_cp_amount_present=10 add_dodge_random=10 effect_agility=15
+
+La primera vez guarda el archivo original como `data_library_en.swf.original`; para deshacer todo,
+copia ese archivo encima. Solo acepta cantidades que ya existan en otro efecto pasivo del juego,
+porque reutiliza su firma. La descripción del objeto no cambia. Después corre
+`python3 tools-skill-data.py` para refrescar `item-data.json` y recarga el juego.
+
+Para cambiar la descripción (u otro texto que use un solo objeto):
+
+```
+python3 tools-item-text.py '<texto actual>' '<texto nuevo>'
+```
+
+Solo acepta textos que aparezcan una vez en los datos y de menos de 128 bytes.
+
+Para cambiar solo la cantidad de un efecto que el objeto ya tiene (sirve también para efectos con
+duración, como la quemadura de un arma):
+
+    python3 tools-item-amount.py wpn1691 burn 15
+
+El cliente no valida la firma (`hash`) de cada efecto, así que se deja la que había.

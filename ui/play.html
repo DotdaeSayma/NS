@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Ninja Saga local</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1b1410; color: #f3e6d0; font-family: system-ui, sans-serif; }
+  header { display: flex; gap: 16px; align-items: center; height: 40px; box-sizing: border-box; padding: 0 16px; font-size: 14px; }
+  body { overflow: hidden; }
+  header a { color: #ffb347; }
+  #stage { width: min(100vw, calc((100vh - 40px) * 960 / 785)); height: min(calc(100vh - 40px), calc(100vw * 785 / 960)); margin: 0 auto; overflow: hidden; }
+  #stage ruffle-player { display: block; }
+  #stage ruffle-player { width: 100%; height: calc(100% * 839 / 785); }
+</style>
+</head>
+<body>
+<header>
+  <strong>Ninja Saga local</strong>
+  <a href="/admin" target="_blank">Editar valores</a>
+  <a href="#" id="reload">Recargar juego</a>
+</header>
+<div id="stage"></div>
+<script>
+  window.RufflePlayer = window.RufflePlayer || {};
+  window.RufflePlayer.config = {
+    publicPath: '/ruffle/',
+    autoplay: 'on',
+    unmuteOverlay: 'hidden',
+    splashScreen: false,
+    logLevel: 'warn',
+    salign: 'T',
+    forceAlign: true,
+    urlRewriteRules: [
+      [/^https?:\/\/localhost\/Ninja(?:%20| )Saga\/web\//, location.origin + '/cdn/'],
+      [/^https?:\/\/localhost\/Ninja(?:%20| )Saga\//, location.origin + '/'],
+      [/^https?:\/\/(?:[a-z]+\.)?ninjasaga\.cc\//, location.origin + '/'],
+    ],
+  };
+</script>
+<script src="/ruffle/ruffle.js"></script>
+<script>
+  const params = new URLSearchParams(location.search);
+  const uid = params.get('uid') || '1';
+  const name = params.get('name') || 'Player';
+  const player = window.RufflePlayer.newest().createPlayer();
+  document.getElementById('stage').appendChild(player);
+  player.ruffle().load({
+    url: `https://cdn.ninjasaga.cc/ninja_saga.swf?fb_uid=${uid}%26fb_name=${name}%26time=0&nocache=${Date.now()}`,
+  });
+  document.getElementById('reload').onclick = event => { event.preventDefault(); location.reload(); };
+</script>
+</body>
+</html>

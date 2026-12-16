@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ninja Saga local: valores</title>
+<style>
+  :root { --bg: #1b1410; --panel: #2a1f17; --line: #4a382a; --text: #f3e6d0; --muted: #b39c80; --accent: #ffb347; --ok: #7bd389; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 96px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; color: var(--accent); }
+  p.hint { color: var(--muted); margin: 0 0 20px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 15px; color: var(--text); }
+  input[type=text], input[type=number] { background: #140e0b; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; width: 100%; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  details { margin-top: 14px; }
+  summary { cursor: pointer; color: var(--muted); margin-bottom: 12px; }
+  .quick { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  button { font: inherit; border-radius: 6px; border: 1px solid var(--line); background: #3a2b1f; color: var(--text); padding: 8px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); color: #1b1410; border-color: var(--accent); font-weight: 600; }
+  footer { position: fixed; left: 0; right: 0; bottom: 0; background: #120c09; border-top: 1px solid var(--line); padding: 12px 16px; display: flex; gap: 12px; align-items: center; justify-content: center; }
+  #status { color: var(--ok); min-width: 220px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ninja Saga local</h1>
+  <p class="hint">Cambia lo que quieras y pulsa Guardar. El servidor se reinicia solo. Después recarga la pestaña del juego.</p>
+
+  <section>
+    <h2>Cuenta</h2>
+    <div class="grid">
+      <label class="check"><input type="checkbox" id="emblem"> Ninja Emblem (premium)</label>
+      <label>Tokens <input type="number" id="tokens"></label>
+    </div>
+  </section>
+
+  <div id="characters"></div>
+</main>
+<footer>
+  <span id="status"></span>
+  <button class="primary" id="save">Guardar y reiniciar servidor</button>
+  <a href="/" target="_blank" style="color: var(--accent)">Abrir juego</a>
+</footer>
+
+<script>
+const MAIN_FIELDS = [
+  ['name', 'Nombre'],
+  ['level', 'Nivel'],
+  ['gold', 'Oro'],
+  ['crystal', 'Cristales'],
+  ['mcoin', 'M-Coins'],
+  ['senjutsuSS', 'Puntos de Senjutsu'],
+  ['bloodlinePoint', 'Puntos de Bloodline'],
+  ['ap', 'Puntos de atributo libres'],
+  ['str', 'Fuego (str)'],
+  ['agi', 'Viento (agi)'],
+  ['sta', 'Tierra (sta)'],
+  ['chakra', 'Agua (chakra)'],
+  ['intel', 'Rayo (intel)'],
+];
+const HIDDEN = new Set(['xp', 'id', 'character_id', 'created', 'token']);
+const MAX = 999999999;
+
+const xpForLevel = level => {
+  let total = 0;
+  for (let i = 1; i < level; i++) total += Math.round(i * 130 * Math.pow(50, i / 50));
+  return total;
+};
+const levelForXp = xp => {
+  let total = 0, level = 0;
+  while (total <= xp && level <= 200) { level++; total += Math.round(level * 130 * Math.pow(50, level / 50)); }
+  return level;
+};
+
+let state;
+const status = document.getElementById('status');
+
+function field(character, key, label) {
+  const value = key === 'level' ? levelForXp(Number(character.xp) || 0) : character[key];
+  const wrap = document.createElement('label');
+  wrap.textContent = label;
+  const input = document.createElement('input');
+  const numeric = typeof value === 'number';
+  input.type = numeric ? 'number' : 'text';
+  input.value = value;
+  input.dataset.key = key;
+  input.oninput = () => {
+    const next = numeric ? Number(input.value) : input.value;
+    if (key === 'level') {
+      character.xp = xpForLevel(next);
+      character.level = next;
+      character.hp = 100 + (next - 1) * 40;
+      character.cp = 100 + (next - 1) * 40;
+      character.agi = next;
+    } else {
+      character[key] = next;
+    }
+  };
+  wrap.appendChild(input);
+  return wrap;
+}
+
+function setTokens(amount) {
+  state.config.accountTokens = amount;
+  for (const character of Object.values(state.characters)) character.token = amount;
+}
+
+function render() {
+  document.getElementById('emblem').checked = state.config.emblem;
+  document.getElementById('tokens').value = state.config.accountTokens;
+  const root = document.getElementById('characters');
+  root.replaceChildren();
+  for (const character of Object.values(state.characters)) {
+    const section = document.createElement('section');
+    const title = document.createElement('h2');
+    title.textContent = `Personaje: ${character.name}`;
+    section.appendChild(title);
+
+    const quick = document.createElement('div');
+    quick.className = 'quick';
+    const maxButton = document.createElement('button');
+    maxButton.textContent = 'Poner oro, tokens, cristales y M-Coins al máximo';
+    maxButton.onclick = () => {
+      for (const key of ['gold', 'crystal', 'mcoin']) character[key] = MAX;
+      setTokens(MAX);
+      render();
+    };
+    quick.appendChild(maxButton);
+    section.appendChild(quick);
+
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    const shown = new Set();
+    for (const [key, label] of MAIN_FIELDS) {
+      if (key !== 'level' && !(key in character)) continue;
+      grid.appendChild(field(character, key, label));
+      shown.add(key);
+    }
+    section.appendChild(grid);
+
+    const rest = Object.keys(character).filter(key =>
+      !shown.has(key) && !HIDDEN.has(key) && ['number', 'string'].includes(typeof character[key]));
+    if (rest.length) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = `Otros campos (${rest.length})`;
+      details.appendChild(summary);
+      const restGrid = document.createElement('div');
+      restGrid.className = 'grid';
+      for (const key of rest) restGrid.appendChild(field(character, key, key));
+      details.appendChild(restGrid);
+      section.appendChild(details);
+    }
+    root.appendChild(section);
+  }
+}
+
+async function load() {
+  state = await (await fetch('/admin/api/state')).json();
+  render();
+}
+
+document.getElementById('emblem').onchange = event => { state.config.emblem = event.target.checked; };
+document.getElementById('tokens').oninput = event => { setTokens(Number(event.target.value)); };
+document.getElementById('save').onclick = async () => {
+  status.textContent = 'Guardando...';
+  const response = await fetch('/admin/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(state),
+  });
+  const result = await response.json();
+  status.textContent = result.ok ? 'Guardado. Recarga la pestaña del juego.' : `Error: ${result.error}`;
+};
+
+load();
+</script>
+</body>
+</html>

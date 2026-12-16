@@ -1,0 +1,15 @@
+# Juego de terceros (se baja con setup.sh) y emulador
+upstream/
+vendor/
+# Generados por las herramientas a partir de los datos del juego
+skill-data.json
+item-data.json
+pet-data.json
+mission-data.json
+data-records.json
+clan-rewards.json
+# Locales
+evidencia-*.jpg
+*.log
+__pycache__/
+.DS_Store

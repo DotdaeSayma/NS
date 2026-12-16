@@ -1,0 +1,202 @@
+diff --git a/server/chardata.js b/server/chardata.js
+index 90c9928..0bc27e4 100644
+--- a/server/chardata.js
++++ b/server/chardata.js
+@@ -10,6 +10,7 @@ const fs = require('fs');
+ const path = require('path');
+ 
+ const DB  = path.join(__dirname, 'characters.json');
++const SKILL_UPGRADES = require('./skill-upgrades.json');
+ const TMP = DB + '.tmp';
+ const BAK = DB + '.bak';
+ 
+@@ -254,7 +255,7 @@ function rapikanInventaris(c) {
+   if (dibuang) {
+     console.log('### inventaris: ' + dibuang + ' entri ganda dibuang');
+     const all = load();
+-    const key = Object.keys(all)[0];
++    const key = Object.prototype.hasOwnProperty.call(all, String(c.character_id)) ? String(c.character_id) : activeKey(all);
+     if (key) { all[key] = c; save(all); }
+   }
+ 
+@@ -286,7 +287,7 @@ function migrasiInventaris(c) {
+     console.log('### inventaris dibersihkan: ' + pindah +
+                 ' entri dipindah ke kantong yang benar');
+     const all = load();
+-    const key = Object.keys(all)[0];
++    const key = Object.prototype.hasOwnProperty.call(all, String(c.character_id)) ? String(c.character_id) : activeKey(all);
+     if (key) { all[key] = c; save(all); }
+   }
+   return c;
+@@ -570,7 +571,7 @@ function emptyRecord() {
+  * adanya), jadi cukup ditimpa. */
+ function setElements(arr) {
+   const all = load();
+-  const key = Object.keys(all)[0];
++  const key = activeKey(all);
+   if (!key) return null;
+   const c = all[key];
+   c.elements = [0, 1, 2, 3, 4].map(i => Number(arr && arr[i]) || 0);
+@@ -583,12 +584,19 @@ function setElements(arr) {
+  * skillId datang sebagai "skill123" atau angka; disimpan sebagai angka. */
+ function addSkill(skillId) {
+   const all = load();
+-  const key = Object.keys(all)[0];
++  const key = activeKey(all);
+   if (!key) return null;
+   const c = all[key];
+   if (!Array.isArray(c.skills)) c.skills = [];
+   const id = String(skillId).replace(/^skill/, '');
+   if (!c.skills.includes(id)) c.skills.push(id);
++  const previous = SKILL_UPGRADES[id];
++  if (previous && c.skills.includes(previous)) {
++    c.skills = c.skills.filter(owned => owned !== previous);
++    if (c.equip && Array.isArray(c.equip.jutsu)) {
++      c.equip.jutsu = c.equip.jutsu.map(equipped => (equipped === previous ? id : equipped));
++    }
++  }
+   all[key] = c;
+   save(all);
+   return c;
+@@ -598,7 +606,7 @@ function addSkill(skillId) {
+  * Kebalikan addItem: buang dari kantong yang sesuai, tambahkan uangnya. */
+ function removeItem(itemId, jumlah, kembaliGold) {
+   const all = load();
+-  const key = Object.keys(all)[0];
++  const key = activeKey(all);
+   if (!key) return null;
+   const c = all[key];
+ 
+@@ -636,7 +644,7 @@ function removeItem(itemId, jumlah, kembaliGold) {
+  * disimpan sebagai String(...) apa adanya. */
+ function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
+   const all = load();
+-  const key = Object.keys(all)[0];
++  const key = activeKey(all);
+   if (!key) return null;
+   const c = all[key];
+   c.equip = {
+@@ -647,8 +655,9 @@ function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
+     // Jutsu terpasang, disimpan sebagai id telanjang. Klien mengirim
+     // ["skill13","skill16"] dan membacanya kembali lewat
+     // character_equipped_skills yang di-split "," lalu di-int().
+-    jutsu: Array.isArray(jutsu)
+-      ? jutsu.map(x => String(x).replace(/^skill/, '')).filter(Boolean)
++    // El decodificador AMF entrega el arreglo como objeto {"0": "skill13", ...}.
++    jutsu: jutsu && typeof jutsu === 'object'
++      ? Object.values(jutsu).map(x => String(x).replace(/^skill/, '')).filter(Boolean)
+       : ((c.equip && c.equip.jutsu) || []),
+   };
+   all[key] = c;
+@@ -681,7 +690,7 @@ function kantongDari(id) {
+ 
+ function addItem(itemId, jumlah, hargaGold, hargaToken) {
+   const all = load();
+-  const key = Object.keys(all)[0];
++  const key = activeKey(all);
+   if (!key) return null;
+   const c = all[key];
+   const n = Math.max(1, Number(jumlah) || 1);
+@@ -1346,8 +1355,10 @@ function hitungRank(c) {
+   if (semuaTuntas(m, EXAM_JOUNIN)) seharusnya = 4;      // JOUNIN
+   if (semuaTuntas(m, EXAM_SPECIAL_JOUNIN) ||
+       semuaTuntas(m, EXAM_SPECIAL_JOUNIN_EASY)) seharusnya = 6;   // SPECIAL_JOUNIN
+-  if (semuaTuntas(m, EXAM_SENNIN) ||
+-      semuaTuntas(m, EXAM_SENNIN_EASY)) seharusnya = 8;           // TUTOR (Sennin)
++  // El examen Sennin (Ninja Tutor) NO sube el rango al terminar las misiones.
++  // El rango 8/9 lo da graduasiSennin() cuando el jugador pulsa Graduation en
++  // el panel del examen. Si se sube aqui, el juego ya muestra la insignia de
++  // Tutor y oculta la entrada al examen antes de graduarse.
+   return Math.max(sekarang, seharusnya);
+ }
+ 
+@@ -2891,9 +2902,14 @@ function buildExtraData(c, sessionKey) {
+     requests:                                [],
+     roulette_allowed:                        true,
+     sakura_event: null,
+-    se_day_count_open: null,
+-    se_end_date: null,
+-    se_end_date_notice: null,
++    // Cuenta de 30 dias del examen Sennin (Ninja Tutor), siempre vigente.
++    // DataParser.parseCharacterData los copia a senninExamCountdownStart,
++    // senninDayLeft y sennin_notice. Con los tres puestos, SenninExamPanel.onShow
++    // llama CharacterDAO.NTExamNotice, y su exam_status decide que boton de
++    // Graduation queda activo ('2' = "Within 30 days", insignia Senior).
++    se_day_count_open:                       1,
++    se_end_date:                             30,
++    se_end_date_notice:                      1,
+     // WAJIB string 2 digit, bukan angka. MapBase.initBuildings() merender digit
+     // "Season" di gedung Clan/Crew dengan gotoAndStop("d" + charAt(i)) dan loop-nya
+     // SELALU 2 iterasi tanpa cek panjang string. Kalau nilainya angka (mis. 0) lalu
+diff --git a/server/index.js b/server/index.js
+index 7dd54b0..a3b9c05 100644
+--- a/server/index.js
++++ b/server/index.js
+@@ -30,7 +30,7 @@ const IS_NEW_ACCOUNT = 0;
+ // Ninja Emblem = keanggotaan premium. Ubah ke false untuk kembali biasa.
+ // Nilainya dikonfirmasi dari konstanta kelas ninjasaga:Account di
+ // network_library.swf:  FREE = 1,  PREMIUM = 2
+-const EMBLEM = true;
++const EMBLEM = process.env.NS_EMBLEM !== '0';
+ 
+ const ACCOUNT = {
+   id: 1,
+@@ -39,7 +39,7 @@ const ACCOUNT = {
+   // accountTypeHash = SHA1(String(account_type)) yang dihitung klien sendiri,
+   // jadi tidak ada yang perlu kita tandatangani untuk bagian ini.
+   type: EMBLEM ? 2 : 1,
+-  balance: 0,       // saldo token
++  balance: Number(process.env.NS_ACCOUNT_TOKENS) || 0,       // saldo token
+   sessionKey: 'localdevsession0001',
+ };
+ 
+@@ -972,6 +972,26 @@ const handlers = {
+     return { status: 1, error: null, character_reward: 1 };
+   },
+ 
++  // Cuenta de 30 dias del examen Sennin. args: [sessionKey]
++  //
++  // SenninExamPanel.confirmGetSecondsOfCountdown lee time_left,
++  // earliest_time_start, earliest_time_finish y exam_status.
++  //   exam_status '0' -> examen en curso, corre el reloj con time_left (segundos)
++  //   exam_status '2' -> terminado dentro de 30 dias: activa el boton
++  //                      Graduation de "Within 30 days" (insignia Senior)
++  // En este servidor local el plazo nunca vence.
++  'CharacterDAO.NTExamNotice': () => {
++    const c = chars.characterById(chars.getActiveId()) || chars.firstCharacter();
++    const hardHecho = chars.tierSennin(c || {}) === 3;
++    const hoy = new Date().toISOString().slice(0, 10) + ' 00:00:00';
++    log('   cuenta examen Sennin: exam_status=' + (hardHecho ? '2' : '0'));
++    return { status: 1, error: null,
++             time_left: 30 * 24 * 3600,
++             earliest_time_start: hoy,
++             earliest_time_finish: hoy,
++             exam_status: hardHecho ? '2' : '0' };
++  },
++
+   // Notice ujian Special Jounin sudah dilihat. args: [sessionKey]
+   //
+   // Dikirim Main.SJENoticeOk saat tombol OK di popup ditekan.
+@@ -1301,17 +1321,18 @@ const handlers = {
+ 
+   // Naikkan level skill bloodline.
+   // args (BloodlineProfile.ConfirmUpgrade):
+-  //     [sessionKey, tipe, levelBaru, skillId, biayaBP, sequence, hash]
+-  //     mis. [..., "1", "10", "1041", "2", ...]
++  //     [sessionKey, characterId, bloodlineId, skillId, levelBaru, sequence, hash]
++  //     mis. [..., "2", "7", "1012", "10", ...]
++  // El coste en BP de subir a un nivel es ese mismo nivel.
+   //
+   // upgradeResponse (method 723) @544-572:
+   //     updateData(BLOODLINE, int(res.remain_bp));
+   // SATU-SATUNYA field yang dibaca. Tanpa itu int(undefined) = 0 dan poin
+   // bloodline pemain jadi nol setiap kali menaikkan skill.
+   'BloodlineService.skillUpdate': (args) => {
+-    const level   = (args && args[2] != null) ? args[2] : 1;
+     const skillId = (args && args[3] != null) ? String(args[3]) : '';
+-    const biaya   = (args && args[4] != null) ? Number(args[4]) : 0;
++    const level   = (args && args[4] != null) ? Number(args[4]) : 1;
++    const biaya   = level;
+ 
+     const h = chars.naikkanSkillBloodline(skillId, level, biaya);
+     if (!h || h.gagal) {
