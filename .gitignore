@@ -13,3 +13,5 @@ evidencia-*
 *.log
 __pycache__/
 .DS_Store
+traducciones/pendientes/
+traducciones/lotes/
