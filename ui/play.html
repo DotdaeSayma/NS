@@ -15,6 +15,7 @@
   #panel a, #panel button { color: var(--acento); font: inherit; }
   #panel button { background: none; border: 1px solid currentColor; border-radius: 4px; padding: 3px 10px; cursor: pointer; }
   #panel button:hover, #panel a:hover { color: #ffd59a; }
+  #panel select { font: inherit; margin-left: 6px; }
   #stage {
     position: absolute; left: 0; right: 0; top: var(--bar); bottom: 0; margin: auto; overflow: hidden;
     width: min(100vw, calc((100vh - var(--bar)) * 960 / 785));
@@ -37,12 +38,21 @@
   <a href="/admin" target="_blank">Editar valores</a>
   <a href="#" id="reload">Recargar juego</a>
   <button type="button" id="fullscreen" title="Esc para salir">Pantalla completa</button>
+  <label title="Píxeles con que Ruffle dibuja cada píxel de pantalla. Más es más suave y cuesta FPS.">Resolución
+    <select id="resolucion"><option value="1">1x (fluido)</option><option value="1.5">1.5x</option><option value="2">2x</option></select>
+  </label>
 </nav>
 <div id="stage"></div>
 <script>
   // Ruffle 0.8 "high" es MSAA 4x; "16x16" pide el máximo que admita la GPU (8x en WebGL2 de Apple).
   // En pantallas de alta densidad el canvas ya tiene el doble de píxeles por lado, así que basta con 4x.
   const highDensity = window.devicePixelRatio >= 2;
+  // Resolución interna (supersampling): Ruffle dibuja el canvas a clientWidth × devicePixelRatio y lo
+  // vuelve a leer en cada frame, así que multiplicar devicePixelRatio cambia la resolución en vivo.
+  const realPixelRatio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio').get;
+  let resolution = 1;
+  try { resolution = Number(localStorage.getItem('ns.resolucion')) || 1; } catch (e) {}
+  Object.defineProperty(window, 'devicePixelRatio', { get: () => realPixelRatio.call(window) * resolution, configurable: true });
   window.RufflePlayer = window.RufflePlayer || {};
   window.RufflePlayer.config = {
     publicPath: '/ruffle/',
@@ -73,6 +83,30 @@
     url: `https://cdn.ninjasaga.cc/ninja_saga.swf?fb_uid=${uid}%26fb_name=${name}%26time=0&nocache=${Date.now()}`,
   });
   document.getElementById('reload').onclick = event => { event.preventDefault(); location.reload(); };
+
+  // Ruffle usa clientWidth/clientHeight (enteros). Si el reproductor mide fracciones de píxel o empieza
+  // a media coordenada, el navegador reescala el canvas y emborrona todo medio píxel: se redondea aquí.
+  const stage = document.getElementById('stage');
+  function snapStage() {
+    const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar')) || 0;
+    const width = Math.floor(Math.min(innerWidth, (innerHeight - bar) * 960 / 785));
+    const height = Math.floor(width * 785 / 960);
+    Object.assign(stage.style, {
+      margin: '0', right: 'auto', bottom: 'auto', width: width + 'px', height: height + 'px',
+      left: Math.floor((innerWidth - width) / 2) + 'px', top: bar + Math.floor((innerHeight - bar - height) / 2) + 'px',
+    });
+    player.style.height = Math.round(width * 839 / 960) + 'px';
+  }
+  snapStage();
+  addEventListener('resize', snapStage);
+
+  const resolutionSelect = document.getElementById('resolucion');
+  resolutionSelect.value = String(resolution);
+  resolutionSelect.onchange = () => {
+    resolution = Number(resolutionSelect.value);
+    try { localStorage.setItem('ns.resolucion', String(resolution)); } catch (e) {}
+    player.focus();
+  };
 
   const fullscreenButton = document.getElementById('fullscreen');
   fullscreenButton.onclick = () => {
