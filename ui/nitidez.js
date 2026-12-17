@@ -36,7 +36,7 @@ window.Nitidez = (() => {
 
   // --- 3. Motor WebGL2 ------------------------------------------------------------------------------
   let salida = null, gl = null, fuente = null, pasos = null, programaFinal = null;
-  let modo = 'off', cantidad = 0, escala = 1, error = null, procesados = 0;
+  let modo = 'off', cantidad = 0, error = null, procesados = 0;
   const texturas = new Map(); // nombre -> {tex, fbo, w, h}
 
   const VS = `#version 300 es
@@ -57,8 +57,8 @@ void main() { v_pos = p * 0.5 + 0.5; if (NS_FLIP > 0.5) v_pos.y = 1.0 - v_pos.y;
     return prog;
   }
 
-  // Convierte un shader de mpv en una lista de pasos WebGL2. NS_SCALE separa las muestras: en pantallas
-  // de alta densidad (DPR 2) el desenfoque mide el doble de píxeles, así que la red mira a 2 px.
+  // Convierte un shader de mpv en una lista de pasos WebGL2. Las muestras van siempre a 1 px del canvas,
+  // también con DPR 2 o Resolución 1.5x/2x: a 2 px la red dobla los contornos del texto y del personaje.
   function pasosDeHook(texto) {
     const bloques = [];
     let actual = null, enCodigo = false;
@@ -77,20 +77,19 @@ void main() { v_pos = p * 0.5 + 0.5; if (NS_FLIP > 0.5) v_pos.y = 1.0 - v_pos.y;
       const decl = nombres.map(n => `uniform sampler2D ${n}_raw; uniform vec2 ${n}_size;\n`).join('') + b.binds.map(n => {
         const real = n === 'HOOKED' ? 'MAIN' : n;
         return (n === real ? '' : `#define ${n}_size ${real}_size\n#define ${n}_raw ${real}_raw\n`) +
-          `#define ${n}_pos v_pos\n#define ${n}_pt (NS_SCALE / ${real}_size)\n` +
+          `#define ${n}_pos v_pos\n#define ${n}_pt (1.0 / ${real}_size)\n` +
           `#define ${n}_tex(pos) texture(${real}_raw, pos)\n#define ${n}_texOff(off) ${n}_tex(${n}_pos + ${n}_pt * vec2(off))\n`;
       }).join('');
       const prog = compilar(`#version 300 es
 precision highp float;
 in vec2 v_pos; out vec4 ns_color;
-uniform float NS_SCALE;
 ${decl}
 ${b.codigo.join('\n')}
 void main() { ns_color = hook(); }`);
       return {
         prog, binds: nombres, save: b.dirs.SAVE || 'MAIN', w: b.dirs.WIDTH, h: b.dirs.HEIGHT,
         loc: Object.fromEntries(nombres.flatMap(n => [[n + '_raw', gl.getUniformLocation(prog, n + '_raw')], [n + '_size', gl.getUniformLocation(prog, n + '_size')]])),
-        locScale: gl.getUniformLocation(prog, 'NS_SCALE'), locFlip: gl.getUniformLocation(prog, 'NS_FLIP'),
+        locFlip: gl.getUniformLocation(prog, 'NS_FLIP'),
       };
     });
   }
@@ -152,9 +151,6 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
 
   function procesar(rc) {
     const w = rc.width, h = rc.height;
-    // Píxeles de canvas por píxel CSS (DPR de la pantalla por el selector "Resolución" de play.html), hacia
-    // abajo: con 1.5x, mirar a 2 px dobla el contorno del texto.
-    escala = Math.max(1, Math.floor(window.devicePixelRatio || 1));
     if (salida.width !== w || salida.height !== h) { salida.width = w; salida.height = h; }
     gl.bindTexture(gl.TEXTURE_2D, fuente);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -176,7 +172,6 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
         gl.uniform1i(paso.loc[n + '_raw'], i);
         gl.uniform2f(paso.loc[n + '_size'], tam[n][0], tam[n][1]);
       });
-      gl.uniform1f(paso.locScale, escala);
       gl.uniform1f(paso.locFlip, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       fuentesTex[paso.save] = dst.tex;
@@ -224,6 +219,6 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
 
   return {
     poner,
-    get estado() { return { modo, cantidad, escala, error, procesados, pasos: pasos && pasos.length }; },
+    get estado() { return { modo, cantidad, error, procesados, pasos: pasos && pasos.length }; },
   };
 })();
