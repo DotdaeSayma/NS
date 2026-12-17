@@ -1422,6 +1422,21 @@ def edit_text_boxes(path):
     return {EditText(t.data).id: read_rect(t.data, 2)[0] for t in walk(swf.tags) if t.code == 37}
 
 
+def original_string_pools(path):
+    """Tablas de cadenas de cada DoABC del <archivo>.original (vacio si no hay)."""
+    if not os.path.exists(path + '.original'):
+        return []
+    swf = Swf.load(path + '.original')
+    return [string_pool(tag.data[start:]) for tag, start in abc_tags(swf)]
+
+
+def original_edit_texts(path):
+    if not os.path.exists(path + '.original'):
+        return {}
+    swf = Swf.load(path + '.original')
+    return {EditText(t.data).id: EditText(t.data) for t in walk(swf.tags) if t.code == 37}
+
+
 def donor_files():
     """SWF de la interfaz de donde se toman glifos que le falten a una fuente."""
     return [p for p in swf_files() if origin_of_file(p) in ('idioma', 'interfaz')]
@@ -1735,6 +1750,12 @@ def aplicar(args):
     # lo que ya se aplico antes: si una traduccion cambio (o se quito), se reemplaza el espanol viejo
     ledger = read_ledger()
     applied = dict(catalog)
+    # espanol aplicado antes que ya no es el del catalogo: se corrige por posicion comparando con el .original
+    stale = {}
+    for en, old in ledger.get('swf', {}).items():
+        if old != applied.get(en, en):
+            stale.setdefault(old.encode('utf8'), set()).add(en.encode('utf8'))
+    stale_text = {old.decode('utf8') for old in stale}
     catalog = with_changes(catalog, ledger.get('swf', {}))
     applied_static = dict(static_table)
     static_table = with_changes(static_table, ledger.get('estatico', {}))
@@ -1752,14 +1773,29 @@ def aplicar(args):
         raw = open(path, 'rb').read()
         swf = Swf(raw)
         changed = False
-        for tag, start in abc_tags(swf):
+        original_pools = None
+        for k, (tag, start) in enumerate(abc_tags(swf)):
             data = tag.data[start:]
             pool = string_pool(data)
             hits = [i for i, s in enumerate(pool) if s is not None and s in table]
-            if not hits:
+            stale_hits = [i for i, s in enumerate(pool) if s in stale]
+            if stale_hits and original_pools is None:
+                original_pools = original_string_pools(path)
+            fixes = {}
+            for i in stale_hits:
+                orig = original_pools[k][i] if k < len(original_pools) and i < len(original_pools[k]) else None
+                if orig is not None and orig in stale[pool[i]]:
+                    en = orig.decode('utf8', 'replace')
+                    fixes[i] = applied[en].encode('utf8') if en in applied and (en not in excluded or orig in only_language) else orig
+            if not hits and not fixes:
                 continue
             abc = Abc(data)
             new = list(abc.strings)
+            for i, value in fixes.items():
+                if i not in abc.refs:
+                    new[i] = value
+                    strings_done += 1
+            hits = [i for i in hits if i not in fixes]
             language_file = origin_of_file(path) == 'idioma'
             found = string_uses(abc) if language_file and any(pool[i] in only_language for i in hits) else {}
             for i in hits:
@@ -1782,6 +1818,7 @@ def aplicar(args):
             changed = changed or count > 0
         fonts = None
         original_boxes = None
+        original_texts = None
         for tag in walk(swf.tags):
             if tag.code == 37:
                 et = EditText(tag.data)
@@ -1794,6 +1831,18 @@ def aplicar(args):
                         if wider != tag.data:
                             tag.data = wider
                             widened += 1
+                            changed = True
+                if et.has_text and et.text and stale_text and any(p in stale_text for p in edit_text_pieces(et)):
+                    if original_texts is None:
+                        original_texts = original_edit_texts(path)
+                    orig = original_texts.get(et.id)
+                    if orig is not None and orig.has_text and orig.text:
+                        target = translate_edit_text(orig, everywhere_catalog)
+                        target = target.encode('utf8') if target is not None else orig.text
+                        if target != et.text:
+                            tag.data = EditText.replace(tag.data, target)
+                            et = EditText(tag.data)
+                            fields_done += 1
                             changed = True
                 if et.has_text and et.text:
                     new_text = translate_edit_text(et, everywhere_catalog)
