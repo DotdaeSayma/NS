@@ -129,7 +129,7 @@ index 90c9928..0bc27e4 100644
      // "Season" di gedung Clan/Crew dengan gotoAndStop("d" + charAt(i)) dan loop-nya
      // SELALU 2 iterasi tanpa cek panjang string. Kalau nilainya angka (mis. 0) lalu
 diff --git a/server/index.js b/server/index.js
-index 7dd54b0..8013227 100644
+index 7dd54b0..43a377f 100644
 --- a/server/index.js
 +++ b/server/index.js
 @@ -18,7 +18,7 @@ const chars = require('./chardata');
@@ -159,7 +159,83 @@ index 7dd54b0..8013227 100644
    sessionKey: 'localdevsession0001',
  };
  
-@@ -972,6 +972,26 @@ const handlers = {
+@@ -231,11 +231,71 @@ const EUDEMON_ROOM = [
+  *     zone0  diperlakukan khusus: hanya elemen pertama tiap sub-larik
+  *     zoneN  larik id musuh; N memilih movieclip EasyBoss<N> di peta
+  */
+-const HUNTING_ZONE = {
+-  zone0: [],
+-  zone1: ['enemy338', 'enemy339'],
+-  zone2: ['enemy340', 'enemy341'],
++/* Jefes del Hunting House y su rotacion.
++ *
++ * Antes se mandaba siempre la misma lista fija (enemy338-341 en dos zonas), por
++ * eso el panel mostraba siempre los mismos cuatro dragones. El juego original
++ * cambiaba los jefes cada dia ("New Bosses will appear at 00:00 everyday").
++ *
++ * Los jefes reales son los enemigos de ENEMY_DATA (data_library_en.swf) con campo
++ * `material`; esa lista es la recompensa que el panel muestra. Los dragones no
++ * tienen material y siguen dando HADIAH_MATERIAL. enemy90 (Ao Tengu) queda fuera:
++ * development = 1. Especiales: solo los que el panel sabe dibujar en eventBoss2.
++ *
++ * Cada visita reparte de una baraja: zonas 1-3 con un jefe (EasyBoss<N>) y 4-5
++ * con dos (HardBoss<N>). Al agotarse se baraja de nuevo, asi salen todos en tres
++ * visitas. zone0 lleva un especial, tambien por turnos.
++ */
++const HUNTING_BOSS = {
++  enemy83: '600,601,602,603,604,605,606,607', enemy88: '604,605,606,607,608,609,610',
++  enemy89: '617,618,631,632,633', enemy91: '611,612,613,631,632,633',
++  enemy94: '614,615,616,631,632,633', enemy106: '619,620,621,604,605,606,607',
++  enemy120: '622,623,604,605,606,607', enemy155: '624,625,626,627,628,629,630',
++  enemy195: '604,605,606,607,628,629,630,631,632,633', enemy196: '604,605,606,607,628,629,630,631,632,633',
++  enemy197: '604,605,606,607,628,629,630,631,632,633', enemy198: '604,605,606,607,628,629,630,631,632,633',
++  enemy338: '', enemy339: '', enemy340: '', enemy341: '',
++};
++const HUNTING_ESPECIAL = {
++  enemy200: '636', enemy201: '636', enemy202: '636', enemy203: '636', enemy210: '', enemy264: '642',
+ };
++const HUNTING_ZONAS = [1, 1, 1, 2, 2];
++
++function baraja(ids) {
++  let mazo = [];
++  return n => {
++    const sale = [];
++    while (sale.length < n) {
++      if (!mazo.length) {
++        mazo = ids.filter(id => !sale.includes(id));
++        for (let i = mazo.length - 1; i > 0; i--) {
++          const j = Math.floor(Math.random() * (i + 1));
++          [mazo[i], mazo[j]] = [mazo[j], mazo[i]];
++        }
++      }
++      sale.push(mazo.pop());
++    }
++    return sale;
++  };
++}
++const sacarJefes = baraja(Object.keys(HUNTING_BOSS));
++const sacarEspecial = baraja(Object.keys(HUNTING_ESPECIAL));
++
++function huntingList() {
++  const jefes = sacarJefes(HUNTING_ZONAS.reduce((a, b) => a + b, 0));
++  const lista = { zone0: [sacarEspecial(1)] };
++  HUNTING_ZONAS.forEach((n, i) => { lista['zone' + (i + 1)] = jefes.splice(0, n); });
++  return lista;
++}
++
++/* Un material al azar de cada jefe vencido; los que no tienen, los de siempre. */
++function materialesDe(jefes) {
++  const sale = [];
++  for (const id of jefes) {
++    const lista = (HUNTING_BOSS[id] || HUNTING_ESPECIAL[id] || '').split(',').filter(Boolean);
++    if (lista.length) sale.push('item_' + lista[Math.floor(Math.random() * lista.length)]);
++  }
++  return sale.length ? sale : HADIAH_MATERIAL;
++}
+ 
+ /* Hadiah yang tampil di jendela akhir pertarungan.
+  *
+@@ -972,6 +1032,26 @@ const handlers = {
      return { status: 1, error: null, character_reward: 1 };
    },
  
@@ -186,7 +262,7 @@ index 7dd54b0..8013227 100644
    // Notice ujian Special Jounin sudah dilihat. args: [sessionKey]
    //
    // Dikirim Main.SJENoticeOk saat tombol OK di popup ditekan.
-@@ -1301,17 +1321,18 @@ const handlers = {
+@@ -1301,17 +1381,18 @@ const handlers = {
  
    // Naikkan level skill bloodline.
    // args (BloodlineProfile.ConfirmUpgrade):
@@ -209,3 +285,30 @@ index 7dd54b0..8013227 100644
  
      const h = chars.naikkanSkillBloodline(skillId, level, biaya);
      if (!h || h.gagal) {
+@@ -2217,7 +2298,7 @@ const handlers = {
+ 
+   'ItemDAO.getCharacterHuntingList': () => ({
+     status: 1, error: null,
+-    hunting_list: HUNTING_ZONE,
++    hunting_list: huntingList(),
+     hunting_cost: 0,
+     update_time: 0,
+     get_hunting_passport: 1,
+@@ -2553,12 +2634,14 @@ const handlers = {
+     };
+   },
+ 
+-  'ItemDAO.getBossReward': () => {
++  'ItemDAO.getBossReward': (args) => {
+     // Klien hanya MENAMPILKAN isi reward; penyimpanannya tugas server.
+-    for (const h of barangHadiah()) {
++    // args[2] = jefes vencidos ("enemy83,enemy88"): cada uno da uno de sus materiales.
++    const materiales = materialesDe(String((args && args[2]) || '').split(','));
++    for (const h of materiales) {
+       try { beriHadiah(h); } catch (e) { log('   !! hadiah ' + h + ': ' + e.message); }
+     }
+-    return balasanHadiah();
++    return balasanHadiah({ reward: HADIAH_BOS.concat(materiales), reward_get: materiales });
+   },
+ 
+   // Dipanggil layar pembuatan/pemilihan karakter.
