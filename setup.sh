@@ -34,6 +34,7 @@ if [ ! -f vendor/anime4k/Anime4K_Restore_CNN_M.glsl ]; then
 fi
 
 python3 tools-render.py aplicar
+python3 tools-forge-recetas.py
 # Al espanol (catalogo traducciones/). Va despues de tools-item-text.py: traduce tambien esas frases.
 python3 tools-traducir.py aplicar
 python3 tools-skill-data.py
