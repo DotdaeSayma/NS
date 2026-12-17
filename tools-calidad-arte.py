@@ -4,28 +4,36 @@ Uso:
   python3 tools-calidad-arte.py censo [--json archivo.json] [carpeta]
   python3 tools-calidad-arte.py aplicar [carpeta]
   python3 tools-calidad-arte.py validar [carpeta]
+  python3 tools-calidad-arte.py generar-iconos [carpeta]
 
 `censo` recorre los SWF y cuenta el arte: formas vectoriales, rellenos de bitmap
 (suavizados o no), bitmaps por tipo de etiqueta con su resolucion y peso, calidad
 estimada de los JPEG, fuentes, textos y PlaceObject con filtros o cacheAsBitmap.
 No escribe nada en los SWF.
 
-`aplicar` cambia los rellenos de bitmap sin suavizado (tipos 0x42 y 0x43) por sus
-equivalentes suavizados (0x40 y 0x41) en DefineShape*, DefineMorphShape* y estilos
-de linea con relleno. Es un byte por relleno, sin cambiar tamanos. Deja igual los
-rellenos que apuntan a un id sin bitmap (casi siempre 65535), que no dibujan nada, y
-las formas que no se pueden leer (hay una en pets/pet_175.swf). Antes de tocar un SWF
-guarda `<archivo>.original` si no existe. Correrlo dos veces deja los mismos bytes:
-la segunda vez no encuentra nada que cambiar y no escribe.
+`aplicar` hace dos cosas, las dos idempotentes (la segunda corrida no escribe nada) y
+guardando `<archivo>.original` la primera vez que toca un SWF:
+  1. Cambia por versiones reducidas los bitmaps de iconos de patches/arte/iconos.json
+     (bitmaps enormes dibujados en ~50 px, que Ruffle reduce sin mipmaps y salen como
+     puntos sueltos) y corrige la matriz de sus rellenos para que ocupen lo mismo.
+  2. Cambia los rellenos de bitmap sin suavizado (tipos 0x42 y 0x43) por sus
+     equivalentes suavizados (0x40 y 0x41) en DefineShape*, DefineMorphShape* y estilos
+     de linea con relleno. Es un byte por relleno, sin cambiar tamanos. Deja igual los
+     rellenos que apuntan a un id sin bitmap (casi siempre 65535), que no dibujan nada,
+     y las formas que no se pueden leer (hay una en pets/pet_175.swf).
 
 `validar` vuelve a leer cada SWF que tenga `.original` al lado y comprueba que se
 descomprime, que todas sus etiquetas (y las de sus DefineSprite) se recorren
 completas, que sus formas se leen hasta el final (las mismas que en el original) y
-que no quedan rellenos 0x42/0x43. Si el tamano no cambio, cuenta los bytes distintos
-y avisa si alguno no es un tipo de relleno (cambio de otra herramienta).
+que no quedan rellenos 0x42/0x43. Si el tamano no cambio, cuenta los bytes distintos.
+Tambien comprueba que los bitmaps del manifiesto quedaron con el tamano esperado.
+
+`generar-iconos` rehace patches/arte (PNG reducidos con promedio de area y el
+manifiesto) a partir de los `.original`. Necesita ffmpeg; setup.sh no lo llama.
 
 La carpeta por defecto es upstream/web.
 """
+import hashlib
 import json
 import multiprocessing
 import os
@@ -686,6 +694,361 @@ def print_census(results):
           f'cacheAsBitmap {places["cache"]:,}; modo de mezcla {places["blend"]:,}')
 
 
+# --- Bitmaps sobredimensionados en iconos ----------------------------------------------------
+#
+# Unos pocos iconos traen un bitmap enorme (hasta 2682x1788) dibujado en un cuadro de ~50 px.
+# Ruffle no usa mipmaps, asi que al reducirlo tanto el icono sale como puntos sueltos. Se
+# cambia por una version ya reducida (PNG en patches/arte, hecho una vez con `generar-iconos`)
+# y se corrige la matriz del relleno para que ocupe lo mismo en pantalla.
+
+ARTE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'patches', 'arte')
+MANIFEST = os.path.join(ARTE_DIR, 'iconos.json')
+ICON_DIRS = ('library/icons', 'library/item_icons', 'icons')
+TARGET_DENSITY = 3.0    # texels por px de escenario despues de reducir
+REDUCE_ABOVE = 6.0      # solo se reduce si incluso el uso mas grande pasa de esta densidad
+
+
+def top_level_tags(body):
+    """Etiquetas de primer nivel: (codigo, inicio de cabecera, inicio de datos, fin)."""
+    pos = header_end(body)
+    while pos + 2 <= len(body):
+        head = pos
+        code_length = struct.unpack_from('<H', body, pos)[0]
+        pos += 2
+        code, length = code_length >> 6, code_length & 0x3F
+        if length == 0x3F:
+            length = struct.unpack_from('<I', body, pos)[0]
+            pos += 4
+        yield code, head, pos, pos + length
+        pos += length
+        if code == 0:
+            return
+
+
+def tag_bytes(code, data, long_header=False):
+    if len(data) < 0x3F and not long_header:
+        return struct.pack('<H', (code << 6) | len(data)) + data
+    return struct.pack('<HI', (code << 6) | 0x3F, len(data)) + data
+
+
+def read_matrix_raw(bits):
+    """MATRIX con sus enteros tal cual: (a, b, c, d) en 16.16 y (tx, ty) en twips."""
+    a = d = 1 << 16
+    b = c = 0
+    if bits.ub(1):
+        count = bits.ub(5)
+        a, d = bits.sb(count), bits.sb(count)
+    if bits.ub(1):
+        count = bits.ub(5)
+        b, c = bits.sb(count), bits.sb(count)
+    count = bits.ub(5)
+    tx, ty = bits.sb(count), bits.sb(count)
+    bits.align()
+    return a, b, c, d, tx, ty
+
+
+def signed_bits(*values):
+    return max([0] + [(v if v >= 0 else ~v).bit_length() + 1 for v in values if v])
+
+
+def encode_matrix(a, b, c, d, tx, ty):
+    fields = []
+    if (a, d) != (1 << 16, 1 << 16):
+        count = max(signed_bits(a, d), 1)
+        fields += [(1, 1), (count, 5), (a, count), (d, count)]
+    else:
+        fields.append((0, 1))
+    if b or c:
+        count = max(signed_bits(b, c), 1)
+        fields += [(1, 1), (count, 5), (b, count), (c, count)]
+    else:
+        fields.append((0, 1))
+    count = signed_bits(tx, ty)
+    fields.append((count, 5))
+    if count:
+        fields += [(tx, count), (ty, count)]
+    value = length = 0
+    for field, size in fields:
+        value = (value << size) | (field & ((1 << size) - 1))
+        length += size
+    padding = -length % 8
+    return (value << padding).to_bytes((length + padding) // 8, 'big')
+
+
+def place_entries(body):
+    """Hijos de cada sprite (None = linea de tiempo principal): (caracter, matriz 2x2).
+
+    Cuenta tambien los PlaceObject que solo mueven una profundidad (interpolaciones).
+    """
+    children = {}
+    depths = {}
+    for code, start, end, sprite in walk_tags(body):
+        if code not in (26, 70):
+            continue
+        flags = body[start]
+        depth = struct.unpack_from('<H', body, start + (2 if code == 70 else 1))[0]
+        character, matrix, _, _, _ = parse_place(body, start, end, code)
+        if character is not None:
+            depths[(sprite, depth)] = character
+        else:
+            character = depths.get((sprite, depth))
+        if character is not None and (matrix is not None or flags & 0x02):
+            children.setdefault(sprite, []).append((character, matrix or (1.0, 0.0, 0.0, 1.0)))
+    return children
+
+
+def bitmap_densities(body):
+    """{id de bitmap: (densidad minima, densidad maxima)} en texels por px de escenario.
+
+    Recorre desde los simbolos exportados y la linea de tiempo principal, acumulando la escala
+    de cada PlaceObject hasta la forma; la densidad minima es el uso en que se dibuja mas grande.
+    """
+    ids = bitmap_ids(body)
+    shapes = {}
+    roots = set()
+    for code, start, end, _ in walk_tags(body):
+        if code in SHAPE_TAGS:
+            try:
+                fills, _ = parse_shape(body, start, end, code, True)
+            except (ValueError, IndexError):
+                continue
+            shape_id = struct.unpack_from('<H', body, start)[0]
+            shapes[shape_id] = [(bid, matrix_scale(matrix)) for _, _, bid, matrix in fills if bid in ids]
+        elif code == 76:
+            count = struct.unpack_from('<H', body, start)[0]
+            pos = start + 2
+            for _ in range(count):
+                roots.add(struct.unpack_from('<H', body, pos)[0])
+                pos = body.index(b'\x00', pos + 2) + 1
+    children = place_entries(body)
+    found = {}
+
+    def walk(character, scale, depth):
+        if depth > 16 or scale <= 0:
+            return
+        for bid, fill_scale in shapes.get(character, ()):
+            if fill_scale:
+                density = 20 / (fill_scale * scale)
+                low, high = found.get(bid, (density, density))
+                found[bid] = (min(low, density), max(high, density))
+        seen = set()
+        for child, matrix in children.get(character, ()):
+            key = (child, round(matrix_scale(matrix), 4))
+            if key not in seen:
+                seen.add(key)
+                walk(child, scale * matrix_scale(matrix), depth + 1)
+
+    for root in roots - {0}:
+        walk(root, 1.0, 0)
+    for child, matrix in children.get(None, ()):
+        walk(child, matrix_scale(matrix), 0)
+    return found
+
+
+def is_icon_swf(path, root):
+    return category(path, root) in ICON_DIRS
+
+
+def jpeg_parts(body, start, end, code):
+    """(JPEG, alfa sin comprimir o None) de un DefineBitsJPEG2/3."""
+    if code == 35:
+        offset = struct.unpack_from('<I', body, start + 2)[0]
+        jpeg = bytes(body[start + 6:start + 6 + offset])
+        alpha = zlib.decompress(body[start + 6 + offset:end]) if end > start + 6 + offset else None
+    else:
+        jpeg, alpha = bytes(body[start + 2:end]), None
+    if jpeg[:4] == b'\xff\xd9\xff\xd8':
+        jpeg = jpeg[4:]
+    return jpeg, alpha
+
+
+def tag_digest(body, start, end):
+    return hashlib.sha256(bytes(body[start + 2:end])).hexdigest()
+
+
+def generate_icons(root):
+    """Genera los PNG reducidos y el manifiesto. Necesita ffmpeg; setup.sh no lo llama."""
+    import subprocess
+    import tempfile
+    os.makedirs(ARTE_DIR, exist_ok=True)
+    entries = []
+    for path in swf_files(root):
+        if not is_icon_swf(path, root):
+            continue
+        source = path + '.original' if os.path.exists(path + '.original') else path
+        _, _, body = read_swf(source)
+        densities = bitmap_densities(body)
+        for code, start, end, _ in walk_tags(body):
+            if code not in (21, 35):
+                continue
+            bid = struct.unpack_from('<H', body, start)[0]
+            if bid not in densities or densities[bid][0] <= REDUCE_ABOVE:
+                continue
+            jpeg, alpha = jpeg_parts(body, start, end, code)
+            width, height, _, _ = jpeg_info(jpeg)
+            factor = TARGET_DENSITY / densities[bid][0]
+            new_w, new_h = max(1, round(width * factor)), max(1, round(height * factor))
+            digest = tag_digest(body, start, end)
+            png_name = f'{digest[:16]}.png'
+            with tempfile.TemporaryDirectory() as tmp:
+                jpg = os.path.join(tmp, 'color.jpg')
+                with open(jpg, 'wb') as handle:
+                    handle.write(jpeg)
+                args = ['ffmpeg', '-loglevel', 'error', '-y', '-i', jpg]
+                if alpha is not None:
+                    raw = os.path.join(tmp, 'alfa.raw')
+                    with open(raw, 'wb') as handle:
+                        handle.write(alpha)
+                    args += ['-f', 'rawvideo', '-pix_fmt', 'gray', '-s', f'{width}x{height}', '-i', raw,
+                             '-filter_complex', f'[0]format=rgb24[c];[c][1]alphamerge,scale={new_w}:{new_h}:flags=area']
+                else:
+                    args += ['-vf', f'format=rgba,scale={new_w}:{new_h}:flags=area']
+                args += ['-pix_fmt', 'rgba', os.path.join(ARTE_DIR, png_name)]
+                subprocess.run(args, check=True)
+            entries.append({'swf': os.path.relpath(path, root), 'bitmap': bid, 'original': digest,
+                            'png': png_name, 'ancho_original': width, 'alto_original': height,
+                            'ancho': new_w, 'alto': new_h,
+                            'densidad_original': round(densities[bid][0], 1)})
+            print(f'{os.path.relpath(path, root)} bitmap {bid}: {width}x{height} -> {new_w}x{new_h} '
+                  f'(densidad {densities[bid][0]:.1f} -> {TARGET_DENSITY})')
+    with open(MANIFEST, 'w') as handle:
+        json.dump(entries, handle, indent=1, ensure_ascii=False)
+        handle.write('\n')
+
+
+def read_png_rgba(path):
+    """(ancho, alto, pixeles RGBA) de un PNG RGBA de 8 bits sin entrelazar."""
+    data = open(path, 'rb').read()
+    assert data[:8] == b'\x89PNG\r\n\x1a\n', f'{path} no es PNG'
+    pos, idat = 8, b''
+    width = height = None
+    while pos < len(data):
+        length, kind = struct.unpack('>I4s', data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        if kind == b'IHDR':
+            width, height, depth, color, _, _, interlace = struct.unpack('>IIBBBBB', chunk)
+            assert (depth, color, interlace) == (8, 6, 0), f'{path}: se esperaba RGBA de 8 bits'
+        elif kind == b'IDAT':
+            idat += chunk
+        pos += 12 + length
+    raw = zlib.decompress(idat)
+    stride = width * 4
+    out = bytearray(height * stride)
+    previous = bytearray(stride)
+    pos = 0
+    for y in range(height):
+        kind = raw[pos]
+        line = bytearray(raw[pos + 1:pos + 1 + stride])
+        pos += 1 + stride
+        for x in range(stride):
+            left = line[x - 4] if x >= 4 else 0
+            up = previous[x]
+            if kind == 1:
+                line[x] = (line[x] + left) & 0xFF
+            elif kind == 2:
+                line[x] = (line[x] + up) & 0xFF
+            elif kind == 3:
+                line[x] = (line[x] + ((left + up) >> 1)) & 0xFF
+            elif kind == 4:
+                corner = previous[x - 4] if x >= 4 else 0
+                guess = left + up - corner
+                pa, pb, pc = abs(guess - left), abs(guess - up), abs(guess - corner)
+                pred = left if pa <= pb and pa <= pc else up if pb <= pc else corner
+                line[x] = (line[x] + pred) & 0xFF
+        out[y * stride:(y + 1) * stride] = line
+        previous = line
+    return width, height, bytes(out)
+
+
+def lossless2_tag(bitmap_id, png_path):
+    """DefineBitsLossless2 (ARGB premultiplicado) a partir de un PNG RGBA."""
+    width, height, rgba = read_png_rgba(png_path)
+    argb = bytearray(len(rgba))
+    for i in range(0, len(rgba), 4):
+        r, g, b, a = rgba[i:i + 4]
+        argb[i:i + 4] = bytes((a, (r * a + 127) // 255, (g * a + 127) // 255, (b * a + 127) // 255))
+    data = struct.pack('<HBHH', bitmap_id, 5, width, height) + zlib.compress(bytes(argb), 9)
+    return width, height, tag_bytes(36, data, long_header=True)
+
+
+def load_manifest():
+    if not os.path.exists(MANIFEST):
+        return []
+    with open(MANIFEST) as handle:
+        return json.load(handle)
+
+
+def apply_icons_file(path, entries):
+    """Reemplaza los bitmaps del manifiesto en un SWF. Devuelve (reemplazados, avisos)."""
+    signature, version, body = read_swf(path)
+    wanted = {entry['bitmap']: entry for entry in entries}
+    pieces, last = [], 0
+    factors = {}
+    notes = []
+    for code, head, start, end in top_level_tags(body):
+        if code not in BITMAP_TAGS:
+            continue
+        bid = struct.unpack_from('<H', body, start)[0]
+        entry = wanted.get(bid)
+        if not entry:
+            continue
+        if code == 36 and struct.unpack_from('<HH', body, start + 3) == (entry['ancho'], entry['alto']):
+            continue
+        if tag_digest(body, start, end) != entry['original']:
+            notes.append(f'bitmap {bid} no coincide con el original esperado; se deja igual')
+            continue
+        width, height, tag = lossless2_tag(bid, os.path.join(ARTE_DIR, entry['png']))
+        assert (width, height) == (entry['ancho'], entry['alto']), f'{entry["png"]}: tamano inesperado'
+        factors[bid] = (entry['ancho_original'] / width, entry['alto_original'] / height)
+        pieces += [body[last:head], tag]
+        last = end
+    if not factors:
+        return 0, notes
+    body = b''.join(pieces) + bytes(body[last:])
+    pieces, last = [], 0
+    for code, head, start, end in top_level_tags(body):
+        if code not in SHAPE_TAGS:
+            continue
+        fills, _ = parse_shape(body, start, end, code, True)
+        targets = [(at, bid) for at, _, bid, _ in fills if bid in factors]
+        if not targets:
+            continue
+        data = bytearray(body[start:end])
+        for at, bid in sorted(targets, reverse=True):
+            fx, fy = factors[bid]
+            bits = Bits(body, at + 3)
+            a, b, c, d, tx, ty = read_matrix_raw(bits)
+            new = encode_matrix(round(a * fx), round(b * fx), round(c * fy), round(d * fy), tx, ty)
+            data[at + 3 - start:bits.pos - start] = new
+        pieces += [body[last:head], tag_bytes(code, bytes(data), long_header=end - start >= 0x3F)]
+        last = end
+    body = b''.join(pieces) + bytes(body[last:])
+    original = path + '.original'
+    if not os.path.exists(original):
+        with open(path, 'rb') as source, open(original, 'wb') as target:
+            target.write(source.read())
+    write_swf(path, signature, version, body)
+    return len(factors), notes
+
+
+def run_apply_icons(root):
+    entries = load_manifest()
+    by_swf = {}
+    for entry in entries:
+        by_swf.setdefault(entry['swf'], []).append(entry)
+    total = 0
+    for rel, group in sorted(by_swf.items()):
+        path = os.path.join(root, rel)
+        if not os.path.exists(path):
+            print(f'  {rel}: no existe; se omite')
+            continue
+        count, notes = apply_icons_file(path, group)
+        total += count
+        for note in notes:
+            print(f'  {rel}: {note}')
+    print(f'Bitmaps de iconos reducidos: {total} (en el manifiesto: {len(entries)})')
+
+
 # --- Aplicar y validar -----------------------------------------------------------------------
 
 def bitmap_ids(body):
@@ -750,6 +1113,7 @@ def apply_file_safe(path):
 
 
 def run_apply(root):
+    run_apply_icons(root)
     files = swf_files(root)
     with multiprocessing.Pool() as pool:
         results = pool.map(apply_file_safe, files, chunksize=16)
@@ -797,16 +1161,41 @@ def run_validate(root):
     print(f'SWF con .original: {len(files):,}; se leen completos y sin rellenos 0x42/0x43: {len(files) - len(bad):,}')
     print(f'  solo cambian tipos de relleno: {len(mine):,} SWF, {sum(n for _, n in mine):,} bytes')
     if other:
-        print(f'  con otros cambios ademas (de otra herramienta): {len(other):,}')
+        print(f'  con otros cambios (iconos reducidos u otra herramienta): {len(other):,}')
     print(f'Peso de esos SWF: antes {size_before:,} B, ahora {size_now:,} B ({size_now - size_before:+,} B)')
     for path, problem in bad:
         print(f'  MAL {path}: {problem}')
-    if bad:
+    icon_problems = validate_icons(root)
+    if bad or icon_problems:
         sys.exit(1)
 
 
+def validate_icons(root):
+    """Los bitmaps del manifiesto son DefineBitsLossless2 del tamano esperado y se descomprimen."""
+    entries = load_manifest()
+    problems = 0
+    for entry in entries:
+        path = os.path.join(root, entry['swf'])
+        _, _, body = read_swf(path)
+        found = None
+        for code, start, end, _ in walk_tags(body):
+            if code in BITMAP_TAGS and struct.unpack_from('<H', body, start)[0] == entry['bitmap']:
+                found = (code, start, end)
+        ok = False
+        if found and found[0] == 36:
+            code, start, end = found
+            fmt, width, height = struct.unpack_from('<BHH', body, start + 2)
+            pixels = zlib.decompress(body[start + 7:end])
+            ok = (fmt, width, height) == (5, entry['ancho'], entry['alto']) and len(pixels) == width * height * 4
+        if not ok:
+            problems += 1
+            print(f'  MAL {entry["swf"]} bitmap {entry["bitmap"]}: no quedo como en el manifiesto')
+    print(f'Bitmaps de iconos del manifiesto: {len(entries)}; correctos {len(entries) - problems}')
+    return problems
+
+
 def main(argv):
-    if len(argv) < 2 or argv[1] not in ('censo', 'aplicar', 'validar'):
+    if len(argv) < 2 or argv[1] not in ('censo', 'aplicar', 'validar', 'generar-iconos'):
         print(__doc__)
         sys.exit(2)
     args = argv[2:]
@@ -820,6 +1209,8 @@ def main(argv):
         run_census(root, json_path)
     elif argv[1] == 'aplicar':
         run_apply(root)
+    elif argv[1] == 'generar-iconos':
+        generate_icons(root)
     else:
         run_validate(root)
 

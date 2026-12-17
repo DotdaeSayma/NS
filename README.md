@@ -101,3 +101,8 @@ python3 tools-calidad-arte.py validar                     # relee los SWF cambia
 
 `aplicar` cambia un byte por relleno, guarda `<archivo>.original` la primera vez y no reescribe nada
 si ya está aplicado. Para deshacer un SWF, copia su `.original` encima.
+
+`aplicar` también reduce 8 bitmaps de iconos de jutsus y objetos que venían enormes (hasta
+2682×1788 para un cuadro de ~50 px). Ruffle no usa mipmaps, así que se veían como puntos sueltos
+(por ejemplo, S35 Magnetic Cut). Las versiones reducidas están en `patches/arte/` con su
+`iconos.json`; las genera `python3 tools-calidad-arte.py generar-iconos`, que necesita ffmpeg.
