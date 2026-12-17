@@ -1333,7 +1333,7 @@ def check_pair(en, es):
 def load_catalog(folder, quiet=False):
     catalog, origin_of, problems = {}, {}, []
     for name in sorted(os.listdir(folder)):
-        if not name.endswith('.json') or name in ('excluidas.json', 'servidor.json', 'estatico.json'):
+        if not name.endswith('.json') or name in ('excluidas.json', 'servidor.json', 'estatico.json', 'estatico.pendiente.json'):
             continue
         with open(os.path.join(folder, name), encoding='utf8') as f:
             data = json.load(f)
