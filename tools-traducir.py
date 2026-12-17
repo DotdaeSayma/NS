@@ -1359,6 +1359,17 @@ def check_pair(en, es):
     return None
 
 
+def kept_as_is(folder):
+    """Textos que el catalogo deja igual a proposito (nombres propios, terminos japoneses)."""
+    same = set()
+    for name in os.listdir(folder):
+        if name.endswith('.json') and name not in ('excluidas.json', 'servidor.json', 'estatico.json',
+                                                   'estatico.pendiente.json'):
+            with open(os.path.join(folder, name), encoding='utf8') as f:
+                same.update(en for en, es in json.load(f).items() if en == es)
+    return same
+
+
 def load_catalog(folder, quiet=False):
     catalog, origin_of, problems = {}, {}, []
     for name in sorted(os.listdir(folder)):
@@ -1420,6 +1431,13 @@ def edit_text_boxes(path):
         return {}
     swf = Swf.load(path)
     return {EditText(t.data).id: read_rect(t.data, 2)[0] for t in walk(swf.tags) if t.code == 37}
+
+
+def previous_or_catalog(catalog, previous):
+    """Todo lo que pudo quedar aplicado: el registro anterior y el catalogo actual."""
+    out = dict(previous)
+    out.update(catalog)
+    return out
 
 
 def original_string_pools(path):
@@ -1535,6 +1553,10 @@ def extraer(args):
     t0 = time.time()
     catalog, problems = load_catalog(FOLDER, quiet=True)
     translated_values = set(catalog.values())
+    same = kept_as_is(FOLDER)
+    # se analiza el juego como estaba antes de traducir: lo ya traducido se lee del .original
+    spanish = {v.encode('utf8') for v in translated_values} | \
+        {v.encode('utf8') for v in read_ledger().get('swf', {}).values()}
     files = swf_files()
     uses = {}          # texto -> Counter de (categoria, detalle)
     in_language = {}   # texto -> categorias de sus usos dentro de en.swf
@@ -1549,7 +1571,10 @@ def extraer(args):
             print(f'  {n}/{len(files)} archivos, {time.time() - t0:.0f} s', file=sys.stderr)
         origin = origin_of_file(path)
         rel = os.path.relpath(path, ROOT)
-        swf = Swf.load(path)
+        current = Swf.load(path)
+        has_original = os.path.exists(path + '.original')
+        # campos y texto estatico solo los cambia esta herramienta: se leen del original
+        swf = Swf.load(path + '.original') if has_original else current
         fonts = fonts_of(swf.tags)
         for tag in walk(swf.tags):
             if tag.code == 43:
@@ -1590,8 +1615,13 @@ def extraer(args):
                 if re.search(r'[A-Za-z]{2}', text):
                     statics[(origin, text)] += 1
                     static_where.setdefault((origin, text), rel)
-        for tag, start in abc_tags(swf):
+        original_pools = original_string_pools(path) if has_original else []
+        for k, (tag, start) in enumerate(abc_tags(current)):
             abc = Abc(tag.data[start:])
+            if k < len(original_pools):
+                orig = original_pools[k]
+                abc.strings = [o if i < len(orig) and s != orig[i] and s in spanish else s
+                               for i, (s, o) in enumerate(zip(abc.strings, orig + [None] * len(abc.strings)))]
             for i, kinds in abc.refs.items():
                 identifiers.add(abc.strings[i].decode('utf8', 'replace'))
             found = string_uses(abc)
@@ -1619,6 +1649,9 @@ def extraer(args):
             continue
         if other_language(text):
             decision[text] = 'otro idioma'
+            continue
+        if text in same:
+            decision[text] = 'igual'
             continue
         if KEY in cats or (text in identifiers and UNKNOWN in cats):
             if KEY in cats:
@@ -1658,7 +1691,8 @@ def extraer(args):
         with open(path, 'w', encoding='utf8') as f:
             json.dump(pending.get(name, {}), f, ensure_ascii=False, indent=1, sort_keys=True)
     excluded = {t: reasons[t] for t in sorted(reasons) if ONLY_LANGUAGE in reasons[t] or (
-                decision[t] == 'excluida' and (sentence_like(t) or any(c == DISPLAY for c, _ in uses[t])))}
+                decision[t] == 'excluida' and (sentence_like(t) or t in catalog or
+                                               any(c == DISPLAY for c, _ in uses[t])))}
     with open(os.path.join(FOLDER, 'excluidas.json'), 'w', encoding='utf8') as f:
         json.dump(excluded, f, ensure_ascii=False, indent=1, sort_keys=True)
     _report(decision, reasons, origins, uses, statics, static_where, fonts_report, problems, excluded)
@@ -1684,6 +1718,9 @@ def _report(decision, reasons, origins, uses, statics, static_where, fonts_repor
         if state == 'otro idioma':
             state = 'no visible'
             rows[origin]['otro idioma'] += 1
+        if state == 'igual':
+            state = 'traducida'
+            rows[origin]['igual'] += 1
         rows[origin][state] += 1
         chars[origin][state] += len(text)
     why = collections.Counter(reasons[t].split(' (')[0] + (' (pero se traduce en en.swf)' if ONLY_LANGUAGE in reasons[t] else '')
@@ -1691,17 +1728,17 @@ def _report(decision, reasons, origins, uses, statics, static_where, fonts_repor
     out = ['# Cobertura de la traduccion', '',
            'Generado por `python3 tools-traducir.py extraer`. Una cadena cuenta una vez aunque aparezca en varios SWF.',
            '', '## Cadenas del bytecode y campos de texto', '',
-           '| Origen | Visibles encontradas | Traducidas | Pendientes | Excluidas (visibles) | No visibles (identificadores, depuracion) | De ellas, en otro idioma (es/pt/de) |',
-           '|---|---|---|---|---|---|---|']
+           '| Origen | Visibles encontradas | Traducidas | De ellas, iguales a proposito | Pendientes | Excluidas (visibles) | No visibles (identificadores, depuracion) | De ellas, en otro idioma (es/pt/de) |',
+           '|---|---|---|---|---|---|---|---|']
     total = collections.Counter()
     for origin in ORIGIN_ORDER:
         r = rows[origin]
         found = r['traducida'] + r['pendiente'] + r['excluida']
         total.update({'found': found, **r})
-        out.append(f'| {origin} | {found} | {r["traducida"]} | {r["pendiente"]} | {r["excluida"]} | {r["no visible"]} '
-                   f'| {r["otro idioma"]} |')
-    out.append(f'| **total** | {total["found"]} | {total["traducida"]} | {total["pendiente"]} | {total["excluida"]} '
-               f'| {total["no visible"]} | {total["otro idioma"]} |')
+        out.append(f'| {origin} | {found} | {r["traducida"]} | {r["igual"]} | {r["pendiente"]} | {r["excluida"]} '
+                   f'| {r["no visible"]} | {r["otro idioma"]} |')
+    out.append(f'| **total** | {total["found"]} | {total["traducida"]} | {total["igual"]} | {total["pendiente"]} '
+               f'| {total["excluida"]} | {total["no visible"]} | {total["otro idioma"]} |')
     out += ['', '## Motivos de exclusion (cadenas que parecen visibles)', '']
     for reason, count in why.most_common():
         out.append(f'- {reason}: {count}')
@@ -1756,6 +1793,10 @@ def aplicar(args):
         if old != applied.get(en, en):
             stale.setdefault(old.encode('utf8'), set()).add(en.encode('utf8'))
     stale_text = {old.decode('utf8') for old in stale}
+    # traducciones que no se permiten (o solo en en.swf): si ya quedaron aplicadas, se revierten por posicion
+    for en, es in previous_or_catalog(applied, ledger.get('swf', {})).items():
+        if en in excluded and es != en:
+            stale.setdefault(es.encode('utf8'), set()).add(en.encode('utf8'))
     catalog = with_changes(catalog, ledger.get('swf', {}))
     applied_static = dict(static_table)
     static_table = with_changes(static_table, ledger.get('estatico', {}))
@@ -1782,21 +1823,32 @@ def aplicar(args):
             if stale_hits and original_pools is None:
                 original_pools = original_string_pools(path)
             fixes = {}
+            language_file = origin_of_file(path) == 'idioma'
             for i in stale_hits:
                 orig = original_pools[k][i] if k < len(original_pools) and i < len(original_pools[k]) else None
                 if orig is not None and orig in stale[pool[i]]:
                     en = orig.decode('utf8', 'replace')
-                    fixes[i] = applied[en].encode('utf8') if en in applied and (en not in excluded or orig in only_language) else orig
+                    allowed = en in applied and (en not in excluded or (orig in only_language and language_file))
+                    value = applied[en].encode('utf8') if allowed else orig
+                    if value != pool[i]:
+                        fixes[i] = value
             if not hits and not fixes:
                 continue
             abc = Abc(data)
             new = list(abc.strings)
+            if fixes and language_file:
+                # en en.swf una traduccion "solo en.swf" se queda si ahi su uso es solo de texto visible
+                uses_here = string_uses(abc)
+                for i in list(fixes):
+                    orig = original_pools[k][i]
+                    if fixes[i] == orig and orig in only_language and \
+                            {use_category(u, 'idioma') for u in uses_here.get(i, [])} == {DISPLAY}:
+                        del fixes[i]
             for i, value in fixes.items():
                 if i not in abc.refs:
                     new[i] = value
                     strings_done += 1
             hits = [i for i in hits if i not in fixes]
-            language_file = origin_of_file(path) == 'idioma'
             found = string_uses(abc) if language_file and any(pool[i] in only_language for i in hits) else {}
             for i in hits:
                 if pool[i] in only_language:
