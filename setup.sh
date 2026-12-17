@@ -25,6 +25,7 @@ if [ ! -f vendor/package/ruffle.js ]; then
   (cd vendor && npm pack @ruffle-rs/ruffle@0.8.0 && tar -xzf ruffle-rs-ruffle-0.8.0.tgz)
 fi
 
+python3 tools-render.py aplicar
 python3 tools-skill-data.py
 # Suaviza los bitmaps del arte (idempotente; tambien sirve en una copia ya instalada).
 python3 tools-calidad-arte.py aplicar

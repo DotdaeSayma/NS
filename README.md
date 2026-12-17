@@ -49,6 +49,14 @@ En el panel cambias tokens, emblema, oro, nivel y demás. Al guardar, el servido
 - **Barra de jutsus.** El cliente manda los jutsus equipados como objeto `{"0": "skill13", ...}` y `setEquip` solo los guardaba si llegaban como lista, así que la barra nunca se guardaba. Ya acepta ambas formas.
 - `caddy.exe`, `flashplayer_32_sa_debug.exe` y `server/cek-koneksi.js` del upstream no se usan.
 
+## Calidad de imagen y 1080p
+
+- **Tamaño.** El juego ocupa toda la altura de la ventana. Si sobra espacio a los lados (pantallas de 16:10 o más anchas, como 1920x1080), los enlaces y el botón **Pantalla completa** van en la franja izquierda; en ventanas más angostas van en una barra arriba. Esc sale de pantalla completa.
+- **Recorte.** El SWF declara 960x720, pero lo visible llega hasta y=785 (barra de amigos y popups). El reproductor mide 960x839 y la página recorta a 960x785.
+- **Antialias.** Al arrancar, el juego fijaba `stage.quality = HIGH`, que en Ruffle es MSAA 4x (en Flash eran 16 muestras) y además pisaba la calidad de la página. `python3 tools-render.py aplicar` quita esa línea (lo corre `setup.sh`; `estado` dice si está puesto). Ahora la calidad la elige `play.html`: `16x16` en pantallas normales (Ruffle usa el máximo de la GPU; 8x en WebGL2 de Apple) y `high` (4x) en Retina, donde el canvas ya tiene el doble de píxeles por lado. El selector de calidad del menú **Option** del juego sigue funcionando, pero sus opciones son las de Flash (HIGH = 4x).
+- **Fuentes.** Los textos con fuentes de dispositivo (Verdana, Tahoma, Arial, Times New Roman) los dibuja el navegador (`deviceFontRenderer: 'canvas'`) con las fuentes del sistema, en vez del sustituto Noto Sans de Ruffle. Verdana es más ancha que Noto Sans: un texto traducido que antes cabía puede no caber.
+- **Renderizador.** Ruffle 0.8.0 elige `wgpu-webgl`. El renderizador `webgl` es más barato pero no dibuja filtros (los letreros quedan sin contorno), así que no se usa.
+
 ## Datos reales de los jutsus
 
 `python3 tools-skill-data.py` lee el bytecode de `data_library_en.swf` y genera `skill-data.json`
