@@ -27,4 +27,5 @@ fi
 
 python3 tools-render.py aplicar
 python3 tools-skill-data.py
+python3 tools-forge-recetas.py
 echo "Listo. Arranca con: node ns.mjs"
