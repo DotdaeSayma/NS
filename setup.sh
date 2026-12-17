@@ -25,8 +25,19 @@ if [ ! -f vendor/package/ruffle.js ]; then
   (cd vendor && npm pack @ruffle-rs/ruffle@0.8.0 && tar -xzf ruffle-rs-ruffle-0.8.0.tgz)
 fi
 
+# Anime4K v4.0.1 (MIT): filtro de nitidez de ui/nitidez.js.
+ANIME4K_COMMIT=4029bf701ecaa15f163cdc49cffe5501c1acf410
+if [ ! -f vendor/anime4k/Anime4K_Restore_CNN_M.glsl ]; then
+  mkdir -p vendor/anime4k
+  curl -fsSL "https://raw.githubusercontent.com/bloc97/Anime4K/$ANIME4K_COMMIT/glsl/Restore/Anime4K_Restore_CNN_M.glsl" -o vendor/anime4k/Anime4K_Restore_CNN_M.glsl
+  curl -fsSL "https://raw.githubusercontent.com/bloc97/Anime4K/$ANIME4K_COMMIT/LICENSE" -o vendor/anime4k/LICENSE
+fi
+
 python3 tools-render.py aplicar
+python3 tools-forge-recetas.py
 # Al espanol (catalogo traducciones/). Va despues de tools-item-text.py: traduce tambien esas frases.
 python3 tools-traducir.py aplicar
 python3 tools-skill-data.py
+# Suaviza los bitmaps del arte (idempotente; tambien sirve en una copia ya instalada).
+python3 tools-calidad-arte.py aplicar
 echo "Listo. Arranca con: node ns.mjs"

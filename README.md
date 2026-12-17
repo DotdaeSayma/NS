@@ -56,6 +56,7 @@ En el panel cambias tokens, emblema, oro, nivel y demás. Al guardar, el servido
 - **Antialias.** Al arrancar, el juego fijaba `stage.quality = HIGH`, que en Ruffle es MSAA 4x (en Flash eran 16 muestras) y además pisaba la calidad de la página. `python3 tools-render.py aplicar` quita esa línea (lo corre `setup.sh`; `estado` dice si está puesto). Ahora la calidad la elige `play.html`: `16x16` en pantallas normales (Ruffle usa el máximo de la GPU; 8x en WebGL2 de Apple) y `high` (4x) en Retina, donde el canvas ya tiene el doble de píxeles por lado. El selector de calidad del menú **Option** del juego sigue funcionando, pero sus opciones son las de Flash (HIGH = 4x).
 - **Fuentes.** Los textos con fuentes de dispositivo (Verdana, Tahoma, Arial, Times New Roman) los dibuja el navegador (`deviceFontRenderer: 'canvas'`) con las fuentes del sistema, en vez del sustituto Noto Sans de Ruffle. Verdana es más ancha que Noto Sans: un texto traducido que antes cabía puede no caber.
 - **Renderizador.** Ruffle 0.8.0 elige `wgpu-webgl`. El renderizador `webgl` es más barato pero no dibuja filtros (los letreros quedan sin contorno), así que no se usa.
+- **Nitidez.** Selector en la franja: Apagada, Normal (por defecto) o Fuerte, recordado en el navegador. `ui/nitidez.js` copia cada frame de Ruffle a otro canvas WebGL2 y le pasa Anime4K Restore CNN (M), que `setup.sh` baja a `vendor/anime4k/`. Afila sobre todo los bitmaps a 1x que el juego agranda (fondos, cartas, paneles); el texto no gana halos. Cuesta GPU: si el juego va lento, prueba Apagada.
 
 ## Datos reales de los jutsus
 
@@ -93,3 +94,24 @@ duración, como la quemadura de un arma):
     python3 tools-item-amount.py wpn1691 burn 15
 
 El cliente no valida la firma (`hash`) de cada efecto, así que se deja la que había.
+
+## Calidad del arte
+
+Casi todo el arte es vectorial y Ruffle lo dibuja nítido a cualquier tamaño. Lo que se degrada al
+ampliar a 1080p son los bitmaps: 1 204 rellenos de bitmap en 227 SWF estaban marcados sin suavizado
+(tipos 0x42/0x43), y Ruffle los dibuja con vecino más cercano. Se nota en fondos de combate, iconos de
+jutsus y en la barra de amigos de la aldea.
+
+```
+python3 tools-calidad-arte.py censo [--json censo.json]   # números del arte, no escribe
+python3 tools-calidad-arte.py aplicar                     # suaviza esos rellenos (lo llama setup.sh)
+python3 tools-calidad-arte.py validar                     # relee los SWF cambiados contra su .original
+```
+
+`aplicar` cambia un byte por relleno, guarda `<archivo>.original` la primera vez y no reescribe nada
+si ya está aplicado. Para deshacer un SWF, copia su `.original` encima.
+
+`aplicar` también reduce 8 bitmaps de iconos de jutsus y objetos que venían enormes (hasta
+2682×1788 para un cuadro de ~50 px). Ruffle no usa mipmaps, así que se veían como puntos sueltos
+(por ejemplo, S35 Magnetic Cut). Las versiones reducidas están en `patches/arte/` con su
+`iconos.json`; las genera `python3 tools-calidad-arte.py generar-iconos`, que necesita ffmpeg.
