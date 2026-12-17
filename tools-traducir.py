@@ -451,6 +451,10 @@ def _cstr(data, pos):
     return data[pos:end], end + 1
 
 
+WIDEN = 1.3      # cuanto se ensanchan los campos de una linea (etiquetas y botones)
+WIDEN_MAX = 3200  # solo campos de menos de 160 px
+
+
 class EditText:
     """DefineEditText: posicion del texto inicial para reemplazarlo."""
 
@@ -461,6 +465,7 @@ class EditText:
         p += 2
         self.has_text, self.html, self.outlines = bool(f1 & 0x80), bool(f2 & 0x02), bool(f2 & 0x01)
         self.was_static = bool(f2 & 0x04)
+        self.single_line = not f1 & 0x60 and not f2 & 0x48    # sin varias lineas, ajuste, borde ni autoSize
         self.font = self.font_class = None
         if f1 & 0x01:
             self.font = struct.unpack_from('<H', data, p)[0]
@@ -473,11 +478,35 @@ class EditText:
             p += 4
         if f1 & 0x02:
             p += 2
+        self.align = None
         if f2 & 0x20:
+            self.align = data[p]
             p += 9
         self.variable, p = _cstr(data, p)
         self.text_at = p
         self.text = _cstr(data, p)[0] if self.has_text else None
+
+    @staticmethod
+    def widen(data, base, factor=WIDEN):
+        """Ensancha un campo de una linea sin mover su texto: el espanol es mas largo que el ingles.
+
+        `base` es la caja original (xmin, xmax, ymin, ymax); el resultado depende solo
+        de ella, asi que aplicarlo dos veces da lo mismo.
+        """
+        et = EditText(data)
+        xmin, xmax, ymin, ymax = base
+        extra = round((xmax - xmin) * (factor - 1))
+        text = (et.text or b'').lower()
+        align = et.align
+        if align is None:
+            align = 2 if b'align="center"' in text else 1 if b'align="right"' in text else 0
+        if align == 2:
+            xmin, xmax = xmin - extra // 2, xmax + extra // 2
+        elif align == 1:
+            xmin -= extra
+        else:
+            xmax += extra
+        return data[:2] + rect_bytes(xmin, xmax, ymin, ymax) + data[rect_end(data, 2):]
 
     @staticmethod
     def device_font(data):
@@ -1382,6 +1411,17 @@ def swf_files():
     return out
 
 
+_BOXES = {}
+
+
+def edit_text_boxes(path):
+    """Caja original de cada DefineEditText de un SWF (por id)."""
+    if path is None:
+        return {}
+    swf = Swf.load(path)
+    return {EditText(t.data).id: read_rect(t.data, 2)[0] for t in walk(swf.tags) if t.code == 37}
+
+
 def donor_files():
     """SWF de la interfaz de donde se toman glifos que le falten a una fuente."""
     return [p for p in swf_files() if origin_of_file(p) in ('idioma', 'interfaz')]
@@ -1704,7 +1744,7 @@ def aplicar(args):
     statics_done = 0
     everywhere_catalog = {en: es for en, es in catalog.items() if en.encode('utf8') not in only_language}
     donors = None
-    changed_files, strings_done, fields_done, device_fields = 0, 0, 0, 0
+    changed_files, strings_done, fields_done, device_fields, widened = 0, 0, 0, 0, 0
     skipped_shared = collections.Counter()
     for n, path in enumerate(swf_files(), 1):
         if n % 1000 == 0:
@@ -1741,9 +1781,20 @@ def aplicar(args):
             statics_done += count
             changed = changed or count > 0
         fonts = None
+        original_boxes = None
         for tag in walk(swf.tags):
             if tag.code == 37:
                 et = EditText(tag.data)
+                if et.single_line:
+                    if original_boxes is None:
+                        original_boxes = edit_text_boxes(path + '.original' if os.path.exists(path + '.original') else None)
+                    base = original_boxes.get(et.id) or read_rect(tag.data, 2)[0]
+                    if base[1] - base[0] < WIDEN_MAX:
+                        wider = EditText.widen(tag.data, base)
+                        if wider != tag.data:
+                            tag.data = wider
+                            widened += 1
+                            changed = True
                 if et.has_text and et.text:
                     new_text = translate_edit_text(et, everywhere_catalog)
                     if new_text is not None:
@@ -1770,7 +1821,7 @@ def aplicar(args):
     print(f'{len(catalog)} traducciones en el catalogo; {changed_files} SWF cambiados, '
           f'{strings_done} cadenas de bytecode y {fields_done} campos de texto traducidos; '
           f'{device_fields} campos pasados a fuente de dispositivo por faltar acentos; '
-          f'{statics_done} textos estaticos; '
+          f'{statics_done} textos estaticos; {widened} campos de una linea ensanchados; '
           f'{servers} textos del servidor; {time.time() - t0:.0f} s')
     if skipped_shared:
         print(f'{len(skipped_shared)} textos no se tocaron en algun ABC porque la entrada tambien es un nombre: '
@@ -1831,9 +1882,11 @@ def write_ledger(ledger):
 def with_changes(table, previous):
     """Agrega a la tabla el paso del espanol aplicado antes al actual (o de vuelta al ingles si se quito)."""
     out = dict(table)
+    current = set(table.values())
     for en, old in previous.items():
         new = table.get(en, en)
-        if old != new and old not in table:
+        # si otro texto sigue traduciendose igual que el viejo, no se sabe de cual es: se deja
+        if old != new and old not in table and old not in current:
             out[old] = new
     return out
 
