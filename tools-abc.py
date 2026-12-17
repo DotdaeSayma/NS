@@ -223,7 +223,7 @@ def load_abcs(path):
 
 
 def parse_abcs(body):
-    pos = 1 + (((body[0] >> 3) * 4 + 5 + 7) // 8) + 4
+    pos = (((body[0] >> 3) * 4 + 5 + 7) // 8) + 4
     abcs = []
     while pos < len(body):
         header = struct.unpack('<H', body[pos:pos + 2])[0]

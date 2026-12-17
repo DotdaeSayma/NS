@@ -2,25 +2,47 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ninja Saga local</title>
+<link rel="icon" href="data:,">
 <style>
-  html, body { margin: 0; height: 100%; background: #1b1410; color: #f3e6d0; font-family: system-ui, sans-serif; }
-  header { display: flex; gap: 16px; align-items: center; height: 40px; box-sizing: border-box; padding: 0 16px; font-size: 14px; }
-  body { overflow: hidden; }
-  header a { color: #ffb347; }
-  #stage { width: min(100vw, calc((100vh - 40px) * 960 / 785)); height: min(calc(100vh - 40px), calc(100vw * 785 / 960)); margin: 0 auto; overflow: hidden; }
-  #stage ruffle-player { display: block; }
-  #stage ruffle-player { width: 100%; height: calc(100% * 839 / 785); }
+  /* El SWF declara 960x720, pero el contenido visible llega hasta y=785 (barra de amigos y popups).
+     Ruffle dibuja fuera del escenario, así que el reproductor mide 960x839 y #stage recorta a 960x785. */
+  :root { --bar: 40px; --fondo: #140e0b; --texto: #f3e6d0; --acento: #ffb347; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--fondo); color: var(--texto); font-family: system-ui, sans-serif; }
+  body { background: radial-gradient(ellipse at center, #2a1d15 0%, var(--fondo) 70%) fixed; }
+  #panel { display: flex; gap: 16px; align-items: center; height: var(--bar); box-sizing: border-box; padding: 0 16px; font-size: 14px; }
+  #panel a, #panel button { color: var(--acento); font: inherit; }
+  #panel button { background: none; border: 1px solid currentColor; border-radius: 4px; padding: 3px 10px; cursor: pointer; }
+  #panel button:hover, #panel a:hover { color: #ffd59a; }
+  #stage {
+    position: absolute; left: 0; right: 0; top: var(--bar); bottom: 0; margin: auto; overflow: hidden;
+    width: min(100vw, calc((100vh - var(--bar)) * 960 / 785));
+    height: min(calc(100vh - var(--bar)), calc(100vw * 785 / 960));
+  }
+  #stage ruffle-player { display: block; width: 100%; height: calc(100% * 839 / 785); }
+  /* Con espacio a los lados (1080p y pantallas anchas), el juego usa toda la altura y los controles van a la izquierda. */
+  @media (min-aspect-ratio: 8/5) {
+    :root { --bar: 0px; }
+    #panel {
+      position: fixed; top: 0; left: 0; height: auto; flex-direction: column; align-items: flex-start; gap: 12px; padding: 16px;
+      max-width: calc((100vw - 100vh * 960 / 785) / 2);
+    }
+  }
 </style>
 </head>
 <body>
-<header>
+<nav id="panel">
   <strong>Ninja Saga local</strong>
   <a href="/admin" target="_blank">Editar valores</a>
   <a href="#" id="reload">Recargar juego</a>
-</header>
+  <button type="button" id="fullscreen" title="Esc para salir">Pantalla completa</button>
+</nav>
 <div id="stage"></div>
 <script>
+  // Ruffle 0.8 "high" es MSAA 4x; "16x16" pide el máximo que admita la GPU (8x en WebGL2 de Apple).
+  // En pantallas de alta densidad el canvas ya tiene el doble de píxeles por lado, así que basta con 4x.
+  const highDensity = window.devicePixelRatio >= 2;
   window.RufflePlayer = window.RufflePlayer || {};
   window.RufflePlayer.config = {
     publicPath: '/ruffle/',
@@ -30,6 +52,9 @@
     logLevel: 'warn',
     salign: 'T',
     forceAlign: true,
+    quality: highDensity ? 'high' : '16x16',
+    // Las fuentes de dispositivo (Verdana, Tahoma, Arial) las dibuja el navegador en vez del sustituto de Ruffle.
+    deviceFontRenderer: 'canvas',
     urlRewriteRules: [
       [/^https?:\/\/localhost\/Ninja(?:%20| )Saga\/web\//, location.origin + '/cdn/'],
       [/^https?:\/\/localhost\/Ninja(?:%20| )Saga\//, location.origin + '/'],
@@ -48,6 +73,16 @@
     url: `https://cdn.ninjasaga.cc/ninja_saga.swf?fb_uid=${uid}%26fb_name=${name}%26time=0&nocache=${Date.now()}`,
   });
   document.getElementById('reload').onclick = event => { event.preventDefault(); location.reload(); };
+
+  const fullscreenButton = document.getElementById('fullscreen');
+  fullscreenButton.onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+    player.focus();
+  };
+  document.addEventListener('fullscreenchange', () => {
+    fullscreenButton.textContent = document.fullscreenElement ? 'Salir (Esc)' : 'Pantalla completa';
+  });
 </script>
 </body>
 </html>
