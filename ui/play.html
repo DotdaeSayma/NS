@@ -46,9 +46,6 @@
   <a href="/admin" target="_blank">Editar valores</a>
   <a href="#" id="reload">Recargar juego</a>
   <button type="button" id="fullscreen" title="Esc para salir">Pantalla completa</button>
-  <label title="Píxeles con que Ruffle dibuja cada píxel de pantalla. Más es más suave y cuesta FPS.">Resolución
-    <select id="resolucion"><option value="1">1x (fluido)</option><option value="1.5">1.5x</option><option value="2">2x</option></select>
-  </label>
   <label title="Afila la imagen del juego (Anime4K)">Nitidez
     <select id="nitidez">
       <option value="off">Apagada</option>
@@ -73,12 +70,6 @@
   let calidad = null;
   try { calidad = localStorage.getItem('ns-calidad'); } catch (e) {}
   if (!['high', 'medium', 'low'].includes(calidad)) calidad = highDensity ? 'medium' : 'high';
-  // Resolución interna (supersampling): Ruffle dibuja el canvas a clientWidth × devicePixelRatio y lo
-  // vuelve a leer en cada frame, así que multiplicar devicePixelRatio cambia la resolución en vivo.
-  const realPixelRatio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio').get;
-  let resolution = 1;
-  try { resolution = Number(localStorage.getItem('ns.resolucion')) || 1; } catch (e) {}
-  Object.defineProperty(window, 'devicePixelRatio', { get: () => realPixelRatio.call(window) * resolution, configurable: true });
   window.RufflePlayer = window.RufflePlayer || {};
   window.RufflePlayer.config = {
     publicPath: '/ruffle/',
@@ -154,14 +145,6 @@
   }
   snapStage();
   addEventListener('resize', snapStage);
-
-  const resolutionSelect = document.getElementById('resolucion');
-  resolutionSelect.value = String(resolution);
-  resolutionSelect.onchange = () => {
-    resolution = Number(resolutionSelect.value);
-    try { localStorage.setItem('ns.resolucion', String(resolution)); } catch (e) {}
-    player.focus();
-  };
 
   // Bordes (MSAA): Ruffle solo lo lee al cargar, así que el cambio se aplica al recargar.
   const bordes = document.getElementById('bordes');
