@@ -494,28 +494,28 @@ class EditText:
 
 
 class Font:
-    """DefineFont2/3: nombre, tabla de codigos y avances."""
+    """DefineFont2/3 completo: glifos, tabla de codigos y metricas, para poder agregar letras."""
 
     def __init__(self, code, data):
-        self.code = code
+        self.code, self.tag_data = code, data
         self.id = struct.unpack_from('<H', data, 0)[0]
-        flags = data[2]
-        self.has_layout, wide_offsets, self.wide_codes = bool(flags & 0x80), bool(flags & 0x08), bool(flags & 0x04)
-        self.bold, self.italic = bool(flags & 0x01), bool(flags & 0x02)
+        self.flags = data[2]
+        self.has_layout, self.wide_codes = bool(self.flags & 0x80), bool(self.flags & 0x04)
+        self.bold, self.italic = bool(self.flags & 0x01), bool(self.flags & 0x02)
         n = data[4]
+        self.name_bytes = data[4:5 + n]
         self.name = data[5:5 + n].rstrip(b'\x00').decode('latin1')
         p = 5 + n
         self.count = struct.unpack_from('<H', data, p)[0]
         p += 2
         table = p
-        self.codes, self.advances = [], None
+        self.codes, self.advances, self.shapes, self.bounds, self.layout_head, self.kerning = [], None, [], [], b'', b''
+        self.chars = ''
         if not self.count:
-            self.chars = ''
             return
-        if wide_offsets:
-            offsets = struct.unpack_from(f'<{self.count + 1}I', data, p)
-        else:
-            offsets = struct.unpack_from(f'<{self.count + 1}H', data, p)
+        wide = self.wide_offsets = bool(self.flags & 0x08)
+        offsets = struct.unpack_from(f'<{self.count + 1}{"I" if wide else "H"}', data, p)
+        self.shapes = [data[table + offsets[i]:table + offsets[i + 1]] for i in range(self.count)]
         code_at = table + offsets[self.count]
         if self.wide_codes:
             self.codes = list(struct.unpack_from(f'<{self.count}H', data, code_at))
@@ -523,11 +523,52 @@ class Font:
         else:
             self.codes = list(data[code_at:code_at + self.count])
             p = code_at + self.count
-        self.advances = None
         if self.has_layout:
+            self.layout_head = data[p:p + 6]
             p += 6
             self.advances = list(struct.unpack_from(f'<{self.count}h', data, p))
+            p += 2 * self.count
+            for _ in range(self.count):
+                end = rect_end(data, p)
+                self.bounds.append(data[p:end])
+                p = end
+            self.kerning = data[p:]
         self.chars = ''.join(chr(c) for c in self.codes)
+
+    def glyph(self, char):
+        """(forma, avance, caja) del glifo de `char`, o None."""
+        if char not in self.chars:
+            return None
+        i = self.chars.index(char)
+        return self.shapes[i], self.advances[i] if self.advances else 0, self.bounds[i] if self.bounds else None
+
+    def add(self, char, shape, advance, bounds):
+        """Agrega un glifo al final (los indices de los glifos que ya habia no cambian)."""
+        self.codes.append(ord(char))
+        self.shapes.append(shape)
+        if self.has_layout:
+            self.advances.append(advance)
+            self.bounds.append(bounds or rect_bytes(0, 0, 0, 0))
+        self.count += 1
+        self.chars += char
+
+    def to_bytes(self):
+        shapes = b''.join(self.shapes)
+        wide = getattr(self, 'wide_offsets', False) or 2 * (self.count + 1) + len(shapes) > 0xFFFF
+        size = 4 if wide else 2
+        offsets, at = [], size * (self.count + 1)
+        for shape in self.shapes:
+            offsets.append(at)
+            at += len(shape)
+        offsets.append(at)
+        flags = (self.flags | 0x04 | (0x08 if wide else 0)) & ~(0 if wide else 0x08)
+        out = struct.pack('<HB', self.id, flags) + self.tag_data[3:4] + self.name_bytes + struct.pack('<H', self.count)
+        out += struct.pack(f'<{self.count + 1}{"I" if wide else "H"}', *offsets) + shapes
+        out += struct.pack(f'<{self.count}H', *self.codes)
+        if self.has_layout:
+            out += self.layout_head + struct.pack(f'<{self.count}h', *self.advances) + b''.join(self.bounds)
+            out += self.kerning
+        return out
 
 
 def fonts_of(tags):
@@ -702,99 +743,167 @@ def scaled_advance(font, glyph, height):
     return round(font.advances[glyph] * height / (20480 if font.code == 75 else 1024))
 
 
-def static_same_font(st, fonts, text):
-    """Reescribe un texto estatico de un solo renglon con la misma fuente, si trae todos los glifos."""
-    if len(st.records) != 1:
+def split_lines(text, count):
+    """Reparte las palabras en `count` renglones de largo parecido."""
+    words = text.split()
+    if count <= 1 or len(words) < count:
+        return [text] + [''] * (count - 1)
+    target = len(text) / count
+    lines, current = [], []
+    for w in words:
+        if current and len(' '.join(current + [w])) > target * 1.15 and len(lines) < count - 1:
+            lines.append(' '.join(current))
+            current = []
+        current.append(w)
+    lines.append(' '.join(current))
+    return lines + [''] * (count - len(lines))
+
+
+class Donors:
+    """Glifos de las fuentes incrustadas de la interfaz, para completar letras que falten (á, ñ, ¡...)."""
+
+    def __init__(self, paths):
+        self.by_style = {}
+        for path in paths:
+            try:
+                swf = Swf.load(path)
+            except (OSError, zlib.error, AssertionError):
+                continue
+            for tag in walk(swf.tags):
+                if tag.code == 75:
+                    font = Font(tag.code, tag.data)
+                    if font.has_layout and font.count:
+                        key = (base_name(font.name), font.bold, font.italic)
+                        glyphs = self.by_style.setdefault(key, {})
+                        for i, c in enumerate(font.codes):
+                            glyphs.setdefault(chr(c), (font.shapes[i], font.advances[i], font.bounds[i]))
+
+    def find(self, font, char):
+        name = base_name(font.name)
+        order = [(name, font.bold, font.italic)] + [k for k in self.by_style if k[0] == name] + \
+                [k for k in self.by_style if k[1] == font.bold and k[0] in ('Verdana', 'Arial')] + \
+                [('Arial', False, False), ('Verdana', False, False)]
+        for key in order:
+            glyph = self.by_style.get(key, {}).get(char)
+            if glyph:
+                return glyph
         return None
-    r = st.records[0]
-    font = fonts.get(r['font'])
-    if not font or not font.advances or r['height'] is None:
-        return None
-    index = {chr(c): i for i, c in enumerate(font.codes)}
-    if any(ch not in index for ch in text):
-        return None
-    glyphs = [(index[ch], scaled_advance(font, index[ch], r['height'])) for ch in text]
-    old_width = sum(a for _, a in r['glyphs'])
-    new_width = sum(a for _, a in glyphs)
-    x = r['x'] + (old_width - new_width) // 2
-    gbits = max(1, max(g for g, _ in glyphs).bit_length())
-    abits = sbits(*[a for _, a in glyphs])
-    flags = 0x80 | 0x08 | (0x04 if r['color'] is not None else 0) | 0x01 | 0x02
-    rec = bytearray([flags]) + struct.pack('<H', r['font'])
-    if r['color'] is not None:
-        rec += r['color']
-    rec += struct.pack('<hhH', x, r['y'], r['height']) + bytes([len(glyphs)])
-    w = BitWriter()
-    for g, a in glyphs:
-        w.ub(g, gbits)
-        w.sb(a, abits)
-    rec += w.done()
+
+
+def base_name(name):
+    return re.sub(r'\s+(Bold|Italic|Black)\b.*', '', name).strip() or name
+
+
+def translate_statics(swf, table, donors):
+    """Traduce los DefineText cuyo texto esta en traducciones/estatico.json.
+
+    Usa la fuente incrustada original; si le faltan letras se las agrega desde
+    otra fuente del juego (al final de la tabla, sin mover los glifos que ya
+    habia). El texto nuevo queda centrado donde estaba el original.
+    """
+    font_tags = {}
+    for tag in walk(swf.tags):
+        if tag.code == 75:
+            font_tags[struct.unpack_from('<H', tag.data, 0)[0]] = tag
+    fonts = {fid: Font(75, tag.data) for fid, tag in font_tags.items()}
+    zones = {struct.unpack_from('<H', tag.data, 0)[0]: tag for tag in walk(swf.tags) if tag.code == 73}
+    dirty, done = set(), 0
+    for tag in walk(swf.tags):
+        if tag.code not in (11, 33):
+            continue
+        try:
+            st = StaticText(tag.code, tag.data, fonts)
+        except (IndexError, struct.error):
+            continue
+        text = table.get(st.key())
+        if not text:
+            continue
+        lines = [r for r in st.records if r['newline'] or r is st.records[0]]
+        if len(lines) != len(st.records):
+            continue                      # renglones partidos en varios registros: se deja
+        pieces = split_lines(text, len(st.records))
+        added = {}
+        ok = True
+        for r, piece in zip(st.records, pieces):
+            font = fonts.get(r['font'])
+            if not font or not font.count or r['height'] is None:
+                ok = False
+                break
+            for ch in piece:
+                if ch not in font.chars and (r['font'], ch) not in added:
+                    glyph = donors.find(font, ch) if ch != ' ' else donors.find(font, ' ') or (b'\x10\x00', 5120, None)
+                    if not glyph:
+                        ok = False
+                        break
+                    added[(r['font'], ch)] = glyph
+        if not ok:
+            continue
+        for (fid, ch), (shape, advance, bounds) in added.items():
+            if ch not in fonts[fid].chars:
+                fonts[fid].add(ch, shape, advance, bounds)
+                dirty.add(fid)
+        tag.data = rewrite_static(st, fonts, pieces, donors)
+        tag.long = tag.long or len(tag.data) >= 0x3F
+        done += 1
+    for fid in dirty:
+        before = Font(75, font_tags[fid].data).count
+        font_tags[fid].data = fonts[fid].to_bytes()
+        if fid in zones:
+            extra = fonts[fid].count - before
+            zones[fid].data += (b'\x02' + b'\x00' * 8 + b'\x00') * extra
+    return done
+
+
+def advance_of(font, ch, height, seen, donors):
+    """Avance en twips de una letra: de las metricas de la fuente, del texto original o de la fuente donante."""
+    if font.has_layout:
+        return scaled_advance(font, font.chars.index(ch), height)
+    if ch in seen:
+        return seen[ch]
+    glyph = donors.find(font, ch)
+    if glyph:
+        return round(glyph[1] * height / 20480)
+    return round(sum(seen.values()) / len(seen)) if seen else height // 2
+
+
+def rewrite_static(st, fonts, pieces, donors):
+    records = bytearray()
+    entries = []
+    used = [(r, piece) for r, piece in zip(st.records, pieces) if piece]
+    if len(used) < len(st.records):
+        # menos renglones que el original: se centran en vertical donde estaban todos
+        middle = (st.records[0]['y'] + st.records[-1]['y']) // 2
+        offset = middle - (used[0][0]['y'] + used[-1][0]['y']) // 2
+        used = [(dict(r, y=r['y'] + offset), piece) for r, piece in used]
+    for r, piece in used:
+        font = fonts[r['font']]
+        index = {chr(c): i for i, c in enumerate(font.codes)}
+        seen = {}
+        for g, a in r['glyphs']:
+            if g < len(font.codes):
+                seen.setdefault(chr(font.codes[g]), a)
+        glyphs = [(index[ch], advance_of(font, ch, r['height'], seen, donors)) for ch in piece]
+        old_width = sum(a for _, a in r['glyphs'])
+        new_width = sum(a for _, a in glyphs)
+        entries.append((r, glyphs, r['x'] + (old_width - new_width) // 2))
+    gbits = max(1, max((g for _, gl, _ in entries for g, _ in gl), default=1).bit_length())
+    abits = sbits(*[a for _, gl, _ in entries for _, a in gl] or [0])
     xmin, xmax, ymin, ymax = st.bounds
-    shift = (old_width - new_width) // 2
-    if shift < 0:
-        xmin, xmax = xmin + shift, xmax - shift
+    for r, glyphs, x in entries:
+        flags = 0x80 | 0x08 | (0x04 if r['color'] is not None else 0) | 0x01 | 0x02
+        records += bytes([flags]) + struct.pack('<H', r['font'])
+        if r['color'] is not None:
+            records += r['color']
+        records += struct.pack('<hhH', x, r['y'], r['height']) + bytes([len(glyphs)])
+        w = BitWriter()
+        for g, a in glyphs:
+            w.ub(g, gbits)
+            w.sb(a, abits)
+        records += w.done()
+        width = sum(a for _, a in glyphs)
+        xmin, xmax = min(xmin, x), max(xmax, x + width)
     head = st.data[:2] + rect_bytes(xmin, xmax, ymin, ymax) + st.data[rect_end(st.data, 2):st.head_end]
-    return 11 if st.code == 11 else 33, head + bytes([gbits, abits]) + bytes(rec) + b'\x00'
-
-
-# metrica aproximada de la fuente de dispositivo de Ruffle (Noto Sans): subida y bajada por em
-DEVICE_ASCENT, DEVICE_DESCENT = 1.07, 0.30
-
-
-def static_to_edit_text(st, fonts, text):
-    """Cambia el texto estatico por un campo de texto de solo lectura con fuente de dispositivo,
-    centrado en el mismo lugar y del mismo tamano y color (sirve cuando la fuente no trae las letras)."""
-    first = st.records[0]
-    font = fonts.get(first['font'])
-    sx, sy, r0, r1, tx, ty = st.matrix
-    if r0 or r1:
-        return None
-    height = round(first['height'] * sy)
-    line_count = len(st.lines())
-    widths = []
-    for r in st.records:
-        widths.append((r['x'], r['x'] + sum(a for _, a in r['glyphs'])))
-    left = min(a for a, _ in widths) * sx + tx
-    right = max(b for _, b in widths) * sx + tx
-    center = (left + right) / 2
-    width = max(right - left, height) * 1.7 + 200
-    baseline = first['y'] * sy + ty
-    ymin = round(baseline - DEVICE_ASCENT * height - 40)
-    ymax = round(ymin + 80 + (DEVICE_ASCENT + DEVICE_DESCENT) * height * line_count + height * 0.2)
-    xmin, xmax = round(center - width / 2), round(center + width / 2)
-    color = first['color'] or b'\x00\x00\x00'
-    rgba = bytes(color[:3]) + (bytes(color[3:4]) if len(color) == 4 else b'\xff')
-    bold = bool(font and (font.bold or 'Bold' in font.name or 'Black' in font.name))
-    body = escape(text)
-    if bold:
-        body = f'<b>{body}</b>'
-    html = f'<p align="center">{body}</p>'
-    multiline = line_count > 1
-    f1 = 0x80 | (0x60 if multiline else 0) | 0x08 | 0x04 | 0x01
-    f2 = 0x20 | 0x10 | 0x04 | 0x02
-    data = struct.pack('<H', st.id) + rect_bytes(xmin, xmax, ymin, ymax) + bytes([f1, f2])
-    data += struct.pack('<HH', first['font'], height) + rgba
-    data += bytes([2]) + struct.pack('<HHHh', 0, 0, 0, 0)
-    data += b'\x00' + html.encode('utf8') + b'\x00'
-    return 37, data
-
-
-def translate_static(tag, fonts, table):
-    """Traduce un DefineText si su texto esta en traducciones/estatico.json. Devuelve True si cambio."""
-    try:
-        st = StaticText(tag.code, tag.data, fonts)
-    except (IndexError, struct.error):
-        return False
-    key = st.key()
-    if key not in table:
-        return False
-    result = static_same_font(st, fonts, table[key]) or static_to_edit_text(st, fonts, table[key])
-    if not result:
-        return False
-    tag.code, tag.data = result
-    tag.long = tag.long or len(tag.data) >= 0x3F
-    return True
-
+    return head + bytes([gbits, abits]) + bytes(records) + b'\x00'
 
 def place_name(code, data):
     """Nombre de instancia de un PlaceObject2/3 (o None)."""
@@ -1273,6 +1382,11 @@ def swf_files():
     return out
 
 
+def donor_files():
+    """SWF de la interfaz de donde se toman glifos que le falten a una fuente."""
+    return [p for p in swf_files() if origin_of_file(p) in ('idioma', 'interfaz')]
+
+
 def origin_of_file(path):
     rel = os.path.relpath(path, ROOT)
     if rel.endswith('language/data_library_en.swf'):
@@ -1589,9 +1703,7 @@ def aplicar(args):
     table = {en.encode('utf8'): es.encode('utf8') for en, es in catalog.items()}
     statics_done = 0
     everywhere_catalog = {en: es for en, es in catalog.items() if en.encode('utf8') not in only_language}
-    # los textos estaticos que ya se volvieron campos (WasStatic) se corrigen con su propio catalogo
-    static_fields = dict(everywhere_catalog)
-    static_fields.update(static_table)
+    donors = None
     changed_files, strings_done, fields_done, device_fields = 0, 0, 0, 0
     skipped_shared = collections.Counter()
     for n, path in enumerate(swf_files(), 1):
@@ -1623,17 +1735,17 @@ def aplicar(args):
             if new != abc.strings:
                 tag.data = tag.data[:start] + abc.rebuild(new)
                 changed = True
+        if static_table and any(tag.code in (11, 33) for tag in walk(swf.tags)):
+            donors = donors or Donors(donor_files())
+            count = translate_statics(swf, static_table, donors)
+            statics_done += count
+            changed = changed or count > 0
         fonts = None
         for tag in walk(swf.tags):
-            if tag.code in (11, 33) and static_table:
-                fonts = fonts_of(swf.tags) if fonts is None else fonts
-                if translate_static(tag, fonts, static_table):
-                    statics_done += 1
-                    changed = True
-            elif tag.code == 37:
+            if tag.code == 37:
                 et = EditText(tag.data)
                 if et.has_text and et.text:
-                    new_text = translate_edit_text(et, static_fields if et.was_static else everywhere_catalog)
+                    new_text = translate_edit_text(et, everywhere_catalog)
                     if new_text is not None:
                         tag.data = EditText.replace(tag.data, new_text.encode('utf8'))
                         fields_done += 1
