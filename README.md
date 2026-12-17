@@ -85,3 +85,19 @@ duración, como la quemadura de un arma):
     python3 tools-item-amount.py wpn1691 burn 15
 
 El cliente no valida la firma (`hash`) de cada efecto, así que se deja la que había.
+
+## Calidad del arte
+
+Casi todo el arte es vectorial y Ruffle lo dibuja nítido a cualquier tamaño. Lo que se degrada al
+ampliar a 1080p son los bitmaps: 1 204 rellenos de bitmap en 227 SWF estaban marcados sin suavizado
+(tipos 0x42/0x43), y Ruffle los dibuja con vecino más cercano. Se nota en fondos de combate, iconos de
+jutsus y en la barra de amigos de la aldea.
+
+```
+python3 tools-calidad-arte.py censo [--json censo.json]   # números del arte, no escribe
+python3 tools-calidad-arte.py aplicar                     # suaviza esos rellenos (lo llama setup.sh)
+python3 tools-calidad-arte.py validar                     # relee los SWF cambiados contra su .original
+```
+
+`aplicar` cambia un byte por relleno, guarda `<archivo>.original` la primera vez y no reescribe nada
+si ya está aplicado. Para deshacer un SWF, copia su `.original` encima.

@@ -26,4 +26,6 @@ if [ ! -f vendor/package/ruffle.js ]; then
 fi
 
 python3 tools-skill-data.py
+# Suaviza los bitmaps del arte (idempotente; tambien sirve en una copia ya instalada).
+python3 tools-calidad-arte.py aplicar
 echo "Listo. Arranca con: node ns.mjs"
