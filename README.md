@@ -57,6 +57,9 @@ En el panel cambias tokens, emblema, oro, nivel y demás. Al guardar, el servido
 - **Fuentes.** Los textos con fuentes de dispositivo (Verdana, Tahoma, Arial, Times New Roman) los dibuja el navegador (`deviceFontRenderer: 'canvas'`) con las fuentes del sistema, en vez del sustituto Noto Sans de Ruffle. Verdana es más ancha que Noto Sans: un texto traducido que antes cabía puede no caber.
 - **Renderizador.** Ruffle 0.8.0 elige `wgpu-webgl`. El renderizador `webgl` es más barato pero no dibuja filtros (los letreros quedan sin contorno), así que no se usa.
 - **Nitidez.** Selector en la franja: Apagada, Normal (por defecto) o Fuerte, recordado en el navegador. `ui/nitidez.js` copia cada frame nuevo de Ruffle a otro canvas WebGL2 y le pasa Anime4K Restore CNN, que `setup.sh` baja a `vendor/anime4k/`: la red S en Normal y la M en Fuerte. Afila sobre todo los bitmaps a 1x que el juego agranda (fondos, cartas, paneles); el texto no gana halos. Normal cuesta poco (unos 0.5 ms de GPU por frame a 1080p, 1 ms en Retina); Fuerte, unas 3-4 veces más.
+- **Bordes.** Selector en la franja para el antialias (Suaves 4x, Medios 2x, Sin suavizar). Por defecto 4x, o 2x en Retina. Ruffle solo lo lee al cargar: se aplica al recargar.
+- **FPS y ajuste automático.** La casilla **FPS** muestra cuántos frames dibuja el juego por segundo (va a 24). Si durante unos segundos no llega a ~20, la página baja un escalón y lo avisa en la franja: primero la nitidez (al momento y solo por esa sesión), luego los bordes (al recargar). Lo que eliges a mano en Nitidez o Bordes queda fijo y el ajuste ya no lo toca.
+- **Lentitud.** El juego está limitado por la GPU, no por la CPU: si otro programa la ocupa (otro Chrome con el juego, por ejemplo), baja a 10 fps aunque los filtros estén apagados.
 
 ## Datos reales de los jutsus
 

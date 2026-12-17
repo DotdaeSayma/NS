@@ -196,13 +196,21 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
     if (salida.style.visibility !== 'visible') salida.style.visibility = 'visible';
   }
 
+  // Se llama tras cada requestAnimationFrame (60-75 por segundo), pero solo hace algo si Ruffle dibujó en
+  // ese frame: el filtro va al ritmo del juego (24 fps) y no repite frames iguales. También cuenta esos
+  // frames (Nitidez.frames), que play.html usa para el indicador de FPS y el ajuste automático.
+  let canvasRuffle = null, frames = 0;
   function despuesDeFrame() {
-    if (modo === 'off' || !pasos || error) return;
-    const jugador = document.querySelector('ruffle-player');
-    const rc = jugador && jugador.shadowRoot && jugador.shadowRoot.querySelector('canvas:not(#nitidez)');
+    if (!canvasRuffle || !canvasRuffle.isConnected) {
+      const jugador = document.querySelector('ruffle-player');
+      canvasRuffle = jugador && jugador.shadowRoot && jugador.shadowRoot.querySelector('canvas:not(#nitidez)');
+    }
+    const rc = canvasRuffle;
     const ctx = rc && contextos.get(rc);
     if (!ctx || !ctx.nsDibujo) return;
     ctx.nsDibujo = false;
+    frames++;
+    if (modo === 'off' || !pasos || error) return;
     if (salida.previousElementSibling !== rc) rc.after(salida);
     try { procesar(rc); } catch (e) { error = String(e && e.message || e); console.error('[nitidez]', e); ocultar(); }
   }
@@ -227,6 +235,7 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
 
   return {
     poner,
-    get estado() { return { modo, cantidad, error, procesados, pasos: pasos && pasos.length }; },
+    get frames() { return frames; },
+    get estado() { return { modo, cantidad, error, procesados, frames, pasos: pasos && pasos.length }; },
   };
 })();
