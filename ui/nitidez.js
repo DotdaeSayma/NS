@@ -152,6 +152,9 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
 
   function procesar(rc) {
     const w = rc.width, h = rc.height;
+    // Píxeles de canvas por píxel CSS (DPR de la pantalla por el selector "Resolución" de play.html), hacia
+    // abajo: con 1.5x, mirar a 2 px dobla el contorno del texto.
+    escala = Math.max(1, Math.floor(window.devicePixelRatio || 1));
     if (salida.width !== w || salida.height !== h) { salida.width = w; salida.height = h; }
     gl.bindTexture(gl.TEXTURE_2D, fuente);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -208,7 +211,6 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
   async function poner(nivel) {
     modo = NIVELES[nivel] ? nivel : 'off';
     cantidad = NIVELES[modo] || 0;
-    escala = Math.max(1, Math.round(window.devicePixelRatio || 1));
     error = null;
     if (modo === 'off') return ocultar();
     if (pasos) return;
