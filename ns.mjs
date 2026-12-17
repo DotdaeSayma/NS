@@ -9,8 +9,8 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(ROOT, 'upstream', 'server');
 const CHARACTERS = path.join(SERVER_DIR, 'characters.json');
 const CONFIG = path.join(ROOT, 'config.json');
-const PORT = 8081;
-const GAME_PORT = 8080;
+const PORT = Number(process.env.NS_PORT) || 8081;
+const GAME_PORT = Number(process.env.NS_GAME_PORT) || 8080;
 
 const OWN_FILES = {
   '/': ['ui/play.html', 'text/html; charset=utf-8'],
@@ -36,6 +36,7 @@ function startGame() {
       ...process.env,
       NS_EMBLEM: config.emblem ? '1' : '0',
       NS_ACCOUNT_TOKENS: String(config.accountTokens),
+      NS_GAME_PORT: String(GAME_PORT),
     },
   });
   game.on('exit', () => {

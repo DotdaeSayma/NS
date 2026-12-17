@@ -129,9 +129,18 @@ index 90c9928..0bc27e4 100644
      // "Season" di gedung Clan/Crew dengan gotoAndStop("d" + charAt(i)) dan loop-nya
      // SELALU 2 iterasi tanpa cek panjang string. Kalau nilainya angka (mis. 0) lalu
 diff --git a/server/index.js b/server/index.js
-index 7dd54b0..a3b9c05 100644
+index 7dd54b0..8013227 100644
 --- a/server/index.js
 +++ b/server/index.js
+@@ -18,7 +18,7 @@ const chars = require('./chardata');
+ const { cloneFrom } = require('./assetclone');
+ const HARGA = require('./harga');   // id -> [gold, crystal]
+ 
+-const PORT = 8080;
++const PORT = Number(process.env.NS_GAME_PORT) || 8080;
+ const LOG = path.join(__dirname, 'amf-log.txt');
+ 
+ // Salt dari slot ClientLibrary._s
 @@ -30,7 +30,7 @@ const IS_NEW_ACCOUNT = 0;
  // Ninja Emblem = keanggotaan premium. Ubah ke false untuk kembali biasa.
  // Nilainya dikonfirmasi dari konstanta kelas ninjasaga:Account di
