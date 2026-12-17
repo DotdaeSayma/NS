@@ -16,6 +16,7 @@ const OWN_FILES = {
   '/': ['ui/play.html', 'text/html; charset=utf-8'],
   '/admin': ['ui/admin.html', 'text/html; charset=utf-8'],
   '/ruffle/ruffle.js': ['vendor/package/ruffle.js', 'application/javascript'],
+  '/nitidez.js': ['ui/nitidez.js', 'application/javascript'],
 };
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -119,6 +120,13 @@ const front = http.createServer((req, res) => {
     const file = path.join(ROOT, 'vendor', 'package', path.basename(pathname));
     if (fs.existsSync(file)) {
       res.writeHead(200, { 'Content-Type': 'application/wasm' });
+      return res.end(fs.readFileSync(file));
+    }
+  }
+  if (req.method === 'GET' && pathname.startsWith('/anime4k/') && pathname.endsWith('.glsl')) {
+    const file = path.join(ROOT, 'vendor', 'anime4k', path.basename(pathname));
+    if (fs.existsSync(file)) {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end(fs.readFileSync(file));
     }
   }
