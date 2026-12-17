@@ -1828,7 +1828,7 @@ def aplicar(args):
               + ', '.join(repr(t) for t in list(skipped_shared)[:8]), file=sys.stderr)
 
 
-SERVER_FILES = ['upstream/server/index.js', 'upstream/server/chardata.js']
+SERVER_FILES = ['upstream/server/index.js', 'upstream/server/chardata.js', 'upstream/server/eventos.js']
 
 
 def js_literal(text, quote):
