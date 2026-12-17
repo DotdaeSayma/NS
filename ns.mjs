@@ -37,6 +37,8 @@ function startGame() {
       ...process.env,
       NS_EMBLEM: config.emblem ? '1' : '0',
       NS_ACCOUNT_TOKENS: String(config.accountTokens),
+      // Aldea: "map_1" (Halloween, la de siempre) o "9th_map_2018" (aniversario 9). Ver eventos.js.
+      NS_VILLAGE_MAP: config.aldea || '',
       NS_GAME_PORT: String(GAME_PORT),
     },
   });
