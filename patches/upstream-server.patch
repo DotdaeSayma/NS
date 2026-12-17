@@ -1,5 +1,5 @@
 diff --git a/server/chardata.js b/server/chardata.js
-index 90c9928..0bc27e4 100644
+index 90c9928..44848f9 100644
 --- a/server/chardata.js
 +++ b/server/chardata.js
 @@ -10,6 +10,7 @@ const fs = require('fs');
@@ -19,7 +19,22 @@ index 90c9928..0bc27e4 100644
      if (key) { all[key] = c; save(all); }
    }
  
-@@ -286,7 +287,7 @@ function migrasiInventaris(c) {
+@@ -272,7 +273,13 @@ function migrasiInventaris(c) {
+   let pindah = 0;
+   for (const e of c.items) {
+     const k = kantongDari(String(e));
+-    if (k && k.bag !== 'items') {
++    const material = String(e).replace(/^item/, '');
++    if (/^(6[0-3]\d|64[0-4])$/.test(material)) {
++      // Material de caza guardado como objeto por el servidor viejo: va a c.materials.
++      c.materials = c.materials || {};
++      c.materials[material] = (Number(c.materials[material]) || 0) + 1;
++      pindah++;
++    } else if (k && k.bag !== 'items') {
+       if (!Array.isArray(c[k.bag])) c[k.bag] = [];
+       if (!c[k.bag].includes(k.num)) c[k.bag].push(k.num);
+       pindah++;
+@@ -286,7 +293,7 @@ function migrasiInventaris(c) {
      console.log('### inventaris dibersihkan: ' + pindah +
                  ' entri dipindah ke kantong yang benar');
      const all = load();
@@ -28,7 +43,7 @@ index 90c9928..0bc27e4 100644
      if (key) { all[key] = c; save(all); }
    }
    return c;
-@@ -570,7 +571,7 @@ function emptyRecord() {
+@@ -570,7 +577,7 @@ function emptyRecord() {
   * adanya), jadi cukup ditimpa. */
  function setElements(arr) {
    const all = load();
@@ -37,7 +52,7 @@ index 90c9928..0bc27e4 100644
    if (!key) return null;
    const c = all[key];
    c.elements = [0, 1, 2, 3, 4].map(i => Number(arr && arr[i]) || 0);
-@@ -583,12 +584,19 @@ function setElements(arr) {
+@@ -583,12 +590,19 @@ function setElements(arr) {
   * skillId datang sebagai "skill123" atau angka; disimpan sebagai angka. */
  function addSkill(skillId) {
    const all = load();
@@ -58,7 +73,7 @@ index 90c9928..0bc27e4 100644
    all[key] = c;
    save(all);
    return c;
-@@ -598,7 +606,7 @@ function addSkill(skillId) {
+@@ -598,7 +612,7 @@ function addSkill(skillId) {
   * Kebalikan addItem: buang dari kantong yang sesuai, tambahkan uangnya. */
  function removeItem(itemId, jumlah, kembaliGold) {
    const all = load();
@@ -67,7 +82,7 @@ index 90c9928..0bc27e4 100644
    if (!key) return null;
    const c = all[key];
  
-@@ -636,7 +644,7 @@ function removeItem(itemId, jumlah, kembaliGold) {
+@@ -636,7 +650,7 @@ function removeItem(itemId, jumlah, kembaliGold) {
   * disimpan sebagai String(...) apa adanya. */
  function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
    const all = load();
@@ -76,7 +91,7 @@ index 90c9928..0bc27e4 100644
    if (!key) return null;
    const c = all[key];
    c.equip = {
-@@ -647,8 +655,9 @@ function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
+@@ -647,8 +661,9 @@ function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
      // Jutsu terpasang, disimpan sebagai id telanjang. Klien mengirim
      // ["skill13","skill16"] dan membacanya kembali lewat
      // character_equipped_skills yang di-split "," lalu di-int().
@@ -88,7 +103,7 @@ index 90c9928..0bc27e4 100644
        : ((c.equip && c.equip.jutsu) || []),
    };
    all[key] = c;
-@@ -681,7 +690,7 @@ function kantongDari(id) {
+@@ -681,7 +696,7 @@ function kantongDari(id) {
  
  function addItem(itemId, jumlah, hargaGold, hargaToken) {
    const all = load();
@@ -97,7 +112,7 @@ index 90c9928..0bc27e4 100644
    if (!key) return null;
    const c = all[key];
    const n = Math.max(1, Number(jumlah) || 1);
-@@ -1346,8 +1355,10 @@ function hitungRank(c) {
+@@ -1346,8 +1361,10 @@ function hitungRank(c) {
    if (semuaTuntas(m, EXAM_JOUNIN)) seharusnya = 4;      // JOUNIN
    if (semuaTuntas(m, EXAM_SPECIAL_JOUNIN) ||
        semuaTuntas(m, EXAM_SPECIAL_JOUNIN_EASY)) seharusnya = 6;   // SPECIAL_JOUNIN
@@ -110,7 +125,7 @@ index 90c9928..0bc27e4 100644
    return Math.max(sekarang, seharusnya);
  }
  
-@@ -2891,9 +2902,14 @@ function buildExtraData(c, sessionKey) {
+@@ -2891,9 +2908,14 @@ function buildExtraData(c, sessionKey) {
      requests:                                [],
      roulette_allowed:                        true,
      sakura_event: null,
@@ -289,7 +304,7 @@ index 0000000..ded8a02
 +  };
 +};
 diff --git a/server/index.js b/server/index.js
-index 7dd54b0..d1bac17 100644
+index 7dd54b0..6bed6a2 100644
 --- a/server/index.js
 +++ b/server/index.js
 @@ -18,7 +18,7 @@ const chars = require('./chardata');
@@ -319,7 +334,7 @@ index 7dd54b0..d1bac17 100644
    sessionKey: 'localdevsession0001',
  };
  
-@@ -231,11 +231,71 @@ const EUDEMON_ROOM = [
+@@ -231,11 +231,81 @@ const EUDEMON_ROOM = [
   *     zone0  diperlakukan khusus: hanya elemen pertama tiap sub-larik
   *     zoneN  larik id musuh; N memilih movieclip EasyBoss<N> di peta
   */
@@ -383,6 +398,16 @@ index 7dd54b0..d1bac17 100644
 +  return lista;
 +}
 +
++/* Los materiales de caza (item600-644; animation 'material' en data_library) van a
++ * c.materials: el cliente arma el inventario TYPE_MATERIAL con character_material
++ * (DataParser.parseRawCharacter) y la forja los busca ahi; en c.items caen en TYPE_ITEM. */
++const MATERIAL_CAZA = /^item_?(6[0-3]\d|64[0-4])$/;
++function darMaterial(id) {
++  const num = String(id).replace(/^item_?/, '');
++  const c = chars.characterById(chars.getActiveId()) || {};
++  return chars.setMaterial(num, (Number((c.materials || {})[num]) || 0) + 1);
++}
++
 +/* Un material al azar de cada jefe vencido; los que no tienen, los de siempre. */
 +function materialesDe(jefes) {
 +  const sale = [];
@@ -395,7 +420,7 @@ index 7dd54b0..d1bac17 100644
  
  /* Hadiah yang tampil di jendela akhir pertarungan.
   *
-@@ -972,6 +1032,26 @@ const handlers = {
+@@ -972,6 +1042,26 @@ const handlers = {
      return { status: 1, error: null, character_reward: 1 };
    },
  
@@ -422,7 +447,7 @@ index 7dd54b0..d1bac17 100644
    // Notice ujian Special Jounin sudah dilihat. args: [sessionKey]
    //
    // Dikirim Main.SJENoticeOk saat tombol OK di popup ditekan.
-@@ -1301,17 +1381,18 @@ const handlers = {
+@@ -1301,17 +1391,18 @@ const handlers = {
  
    // Naikkan level skill bloodline.
    // args (BloodlineProfile.ConfirmUpgrade):
@@ -445,7 +470,7 @@ index 7dd54b0..d1bac17 100644
  
      const h = chars.naikkanSkillBloodline(skillId, level, biaya);
      if (!h || h.gagal) {
-@@ -2217,7 +2298,7 @@ const handlers = {
+@@ -2217,7 +2308,7 @@ const handlers = {
  
    'ItemDAO.getCharacterHuntingList': () => ({
      status: 1, error: null,
@@ -454,7 +479,7 @@ index 7dd54b0..d1bac17 100644
      hunting_cost: 0,
      update_time: 0,
      get_hunting_passport: 1,
-@@ -2553,12 +2634,14 @@ const handlers = {
+@@ -2553,12 +2644,14 @@ const handlers = {
      };
    },
  
@@ -462,17 +487,18 @@ index 7dd54b0..d1bac17 100644
 +  'ItemDAO.getBossReward': (args) => {
      // Klien hanya MENAMPILKAN isi reward; penyimpanannya tugas server.
 -    for (const h of barangHadiah()) {
+-      try { beriHadiah(h); } catch (e) { log('   !! hadiah ' + h + ': ' + e.message); }
 +    // args[2] = jefes vencidos ("enemy83,enemy88"): cada uno da uno de sus materiales.
 +    const materiales = materialesDe(String((args && args[2]) || '').split(','));
 +    for (const h of materiales) {
-       try { beriHadiah(h); } catch (e) { log('   !! hadiah ' + h + ': ' + e.message); }
++      try { MATERIAL_CAZA.test(h) ? darMaterial(h) : beriHadiah(h); } catch (e) { log('   !! hadiah ' + h + ': ' + e.message); }
      }
 -    return balasanHadiah();
 +    return balasanHadiah({ reward: HADIAH_BOS.concat(materiales), reward_get: materiales });
    },
  
    // Dipanggil layar pembuatan/pemilihan karakter.
-@@ -2753,7 +2836,15 @@ const handlers = {
+@@ -2753,7 +2846,15 @@ const handlers = {
    'SystemService.login': () => ({ status: 1, error: null }),
  };
  
