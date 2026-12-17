@@ -130,10 +130,10 @@ index 90c9928..0bc27e4 100644
      // SELALU 2 iterasi tanpa cek panjang string. Kalau nilainya angka (mis. 0) lalu
 diff --git a/server/eventos.js b/server/eventos.js
 new file mode 100644
-index 0000000..ded8a02
+index 0000000..1bb76d3
 --- /dev/null
 +++ b/server/eventos.js
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,183 @@
 +'use strict';
 +/* Eventos especiales (Halloween y demás): lo que el servidor necesita para jugarlos completos.
 + *
@@ -159,6 +159,17 @@ index 0000000..ded8a02
 + *    El cliente agrega el objeto forjado por su cuenta; el servidor guarda: descuenta la receta
 + *    (forge-recipes.json, generado por tools-forge-recetas.py desde data_library_en.swf) y da
 + *    el objeto.
++ *
++ * 3. Combate Kage (kage_battle.swf, clase Special_enemy_one_9th). Anni9th.getBattleStatus no
++ *    tenía handler: result.energy llegaba vacío (0) y el botón Attack pide energy >= 10
++ *    (setPanelContent @194-199), así que había que "comprar energía" antes de cada combate.
++ *
++ * 4. Aldea de evento. Main.applyGlobalEventMap (code_library) usa
++ *    extraData.global_event = { enabled, map_swf, hide_menu } de CharacterDAO.getExtraData para
++ *    cargar swf/maps/<map_swf>.swf en vez de map_1.swf (la aldea de Halloween 2016, que es la de
++ *    siempre). NS_VILLAGE_MAP (ns.mjs lo toma de config.json "aldea") elige el mapa; en upstream
++ *    solo hay map_1 y 9th_map_2018 (aniversario 9). Los botones de evento de la izquierda no
++ *    dependen de esto: Main.updateMapSideBtn los pone visibles siempre.
 + */
 +const fs = require('fs');
 +const path = require('path');
@@ -281,15 +292,33 @@ index 0000000..ded8a02
 +    };
 +  }
 +
++  const ALDEA = String(process.env.NS_VILLAGE_MAP || '').replace(/\.swf$/, '');
++  function conAldea(res) {
++    if (ALDEA && ALDEA !== 'map_1' && res && res.result && typeof res.result === 'object') {
++      res.result.global_event = { enabled: true, map_swf: ALDEA, hide_menu: false };
++    }
++    return res;
++  }
++
 +  return {
 +    recompensaBosEvento,
++    conAldea,
 +    handlers: {
 +      'ItemDAO.forgeObject': args => forjar(args),
++      'Anni9th.getBattleStatus': () => ({
++        status: 1, error: null, z9f: null,
++        result: { energy: 50, max_energy: 50, refill_interval: 0, refill_remain: 0 },
++      }),
++      'Anni9th.buyBattleEnergy': () => ({ status: 1, error: null, result: null }),
++      'Anni9th.startBattle': args => {
++        log('   combate Kage contra: ' + ((args && args[1]) || '?'));
++        return { status: 1, error: null, result: null };
++      },
 +    },
 +  };
 +};
 diff --git a/server/index.js b/server/index.js
-index 7dd54b0..d1bac17 100644
+index 7dd54b0..2e9e79b 100644
 --- a/server/index.js
 +++ b/server/index.js
 @@ -18,7 +18,7 @@ const chars = require('./chardata');
@@ -472,13 +501,15 @@ index 7dd54b0..d1bac17 100644
    },
  
    // Dipanggil layar pembuatan/pemilihan karakter.
-@@ -2753,7 +2836,15 @@ const handlers = {
+@@ -2753,7 +2836,17 @@ const handlers = {
    'SystemService.login': () => ({ status: 1, error: null }),
  };
  
 +// Eventos especiales (recompensa de jefes de evento, forja del Material Market): ver eventos.js
 +const EVENTOS = require('./eventos')({ chars, log });
 +Object.assign(handlers, EVENTOS.handlers);
++const extraDataSinEvento = handlers['CharacterDAO.getExtraData'];
++handlers['CharacterDAO.getExtraData'] = args => EVENTOS.conAldea(extraDataSinEvento(args));
 +
  function dispatch(target, args) {
 +  if (target === 'ItemDAO.getBossReward') {

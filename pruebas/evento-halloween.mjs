@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Recorre el evento de Halloween de punta a punta en un Chrome headless propio y falla si algo se rompe.
 //
-//   NS_URL=http://localhost:8781 node pruebas/evento-halloween.mjs [--forjar <id>] [--sin-combate]
+//   NS_URL=http://localhost:8781 node pruebas/evento-halloween.mjs [--canjear] [--sin-combate]
 //
 // Necesita el juego corriendo (node ns.mjs), Google Chrome y playwright-core (lo busca en
 // NS_PLAYWRIGHT, si no en ~/.config/sayma-e2e). Entra con el personaje uid=2 (NS_UID).
@@ -10,8 +10,9 @@
 //   2. Battle -> pantalla de jefes (HalloweenEvent2016.getBattleStatus responde)
 //   3. primer jefe -> Battle -> combate; ataca hasta ganar (máx. NS_TURNOS turnos)
 //   4. al ganar, el servidor guardó +1 Silver Pumpkin Treat (material 1027) y el oro del jefe
-//   5. opcional (--forjar wpn1337): Material Market -> forja ese premio -> el objeto queda guardado
-// Sin errores de ActionScript en la consola de Ruffle en todo el recorrido.
+//   5. --canjear: Material Market -> Exchange del primer premio (wpn1340, 5 Silver Pumpkin Treat)
+//      -> el servidor descuenta los dulces y guarda el arma (si no hay 5 dulces, lo salta)
+// Sin errores de ActionScript en la consola de Ruffle ni errores nuevos en upstream/server/amf-log.txt.
 // Capturas en NS_SHOTS (por omisión ./evidencia-eventos/recorrido-<fecha>/).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,7 +23,7 @@ const BASE = process.env.NS_URL || 'http://localhost:8781';
 const UID = process.env.NS_UID || '2';
 const TURNOS = Number(process.env.NS_TURNOS || 40);
 const args = process.argv.slice(2);
-const forjar = args.includes('--forjar') ? args[args.indexOf('--forjar') + 1] : null;
+const canjear = args.includes('--canjear');
 const sinCombate = args.includes('--sin-combate');
 const ROOT = path.dirname(path.dirname(new URL(import.meta.url).pathname));
 const SHOTS = process.env.NS_SHOTS ||
@@ -64,6 +65,9 @@ async function foto(nombre) {
 }
 const cerrarAvisos = () => clic(686, 587, 800);  // "Friend List Service is temporarily not available."
 
+const AMF_LOG = path.join(ROOT, 'upstream/server/amf-log.txt');
+const lineasLog = () => fs.existsSync(AMF_LOG) ? fs.readFileSync(AMF_LOG, 'utf8').split('\n') : [];
+const logInicio = lineasLog().length;
 try {
   const antes = await estado();
   await page.goto(`${BASE}/?uid=${UID}&name=Player`);
@@ -100,22 +104,44 @@ try {
     const despues = await estado();
     ok(ganado, `el servidor guardó el Silver Pumpkin Treat (material 1027: ${mat(antes, '1027')} -> ${mat(despues, '1027')})`);
     ok(despues.gold > antes.gold, `el servidor guardó el oro del jefe (${antes.gold} -> ${despues.gold})`);
-    await clic(601, 435, 9000);        // continuar: vuelve a la aldea
+    await clic(686, 62, 2500);         // cierra el popup "Mission Success"
+    await clic(870, 413, 10000);       // ✓ del resultado: vuelve a la aldea
     await cerrarAvisos();
     await foto('07-vuelta');
   }
 
-  if (forjar) {
-    await clic(53, 287, 7000);         // menú del evento
-    await clic(727, 433, 9000);        // Battle
-    await clic(790, 175, 9000);        // Material Market
-    await foto('08-material-market');
-    console.log('      (forja manual de ' + forjar + ': ver capturas; la comprobación es del servidor)');
-    ok(swf.some(([s, u]) => s === 200 && u === 'panels/material_house.swf'), 'el Material Market (material_house.swf) carga');
+  if (canjear) {
+    const antes = await estado();
+    const tiene = (antes.weapons || []).map(String).includes('1340');
+    if (mat(antes, '1027') < 5 || tiene) {
+      console.log(`SALTO  canje: hace falta 5 Silver Pumpkin Treat y no tener wpn1340 (hay ${mat(antes, '1027')}, wpn1340 ${tiene ? 'sí' : 'no'})`);
+    } else {
+      await clic(53, 287, 7000);       // menú del evento
+      await clic(727, 433, 9000);      // Battle
+      await clic(790, 175, 9000);      // Material Market
+      ok(swf.some(([s, u]) => s === 200 && u === 'panels/material_house.swf'), 'el Material Market (material_house.swf) carga');
+      await foto('08-material-market');
+      await clic(793, 211, 7000);      // Exchange de la primera fila: wpn1340
+      await foto('09-canje');
+      const despues = await estado();
+      ok((despues.weapons || []).map(String).includes('1340'), 'el servidor guardó el premio canjeado (wpn1340)');
+      ok(mat(despues, '1027') === mat(antes, '1027') - 5, `el servidor descontó la receta (1027: ${mat(antes, '1027')} -> ${mat(despues, '1027')})`);
+    }
   }
 
   const errores = consola.filter(l => ERROR_AS.test(l));
   ok(errores.length === 0, 'consola de Ruffle sin errores de ActionScript' + (errores.length ? ':\n  ' + errores.slice(0, 5).join('\n  ') : ''));
+  // Errores del servidor en este recorrido: handlers que truenan o servicios de evento sin handler.
+  const nuevas = lineasLog().slice(logInicio - 1);
+  const malas = [];
+  nuevas.forEach((l, i) => {
+    if (/!! (HANDLER ERROR|ERROR)/.test(l)) malas.push(l.trim());
+    if (/handler BELUM ADA/.test(l)) {
+      const svc = nuevas.slice(Math.max(0, i - 40), i).reverse().find(x => x.startsWith('AMF ->'));
+      if (svc && /Halloween|ItemDAO|Anni9th/.test(svc)) malas.push('sin handler: ' + svc);
+    }
+  });
+  ok(malas.length === 0, 'log del servidor sin errores nuevos' + (malas.length ? ':\n  ' + malas.slice(0, 5).join('\n  ') : ''));
   const rotos = swf.filter(([s]) => s >= 400);
   ok(rotos.length === 0, 'ningún SWF con error HTTP' + (rotos.length ? ': ' + rotos.map(r => r.join(' ')).join(', ') : ''));
 } catch (e) {
