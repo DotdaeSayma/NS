@@ -25,13 +25,12 @@ if [ ! -f vendor/package/ruffle.js ]; then
   (cd vendor && npm pack @ruffle-rs/ruffle@0.8.0 && tar -xzf ruffle-rs-ruffle-0.8.0.tgz)
 fi
 
-# Anime4K v4.0.1 (MIT): filtro de nitidez de ui/nitidez.js.
+# Anime4K v4.0.1 (MIT): filtros de nitidez de ui/nitidez.js (S para Normal, M para Fuerte).
 ANIME4K_COMMIT=4029bf701ecaa15f163cdc49cffe5501c1acf410
-if [ ! -f vendor/anime4k/Anime4K_Restore_CNN_M.glsl ]; then
-  mkdir -p vendor/anime4k
-  curl -fsSL "https://raw.githubusercontent.com/bloc97/Anime4K/$ANIME4K_COMMIT/glsl/Restore/Anime4K_Restore_CNN_M.glsl" -o vendor/anime4k/Anime4K_Restore_CNN_M.glsl
-  curl -fsSL "https://raw.githubusercontent.com/bloc97/Anime4K/$ANIME4K_COMMIT/LICENSE" -o vendor/anime4k/LICENSE
-fi
+mkdir -p vendor/anime4k
+for f in glsl/Restore/Anime4K_Restore_CNN_S.glsl glsl/Restore/Anime4K_Restore_CNN_M.glsl LICENSE; do
+  [ -f "vendor/anime4k/$(basename $f)" ] || curl -fsSL "https://raw.githubusercontent.com/bloc97/Anime4K/$ANIME4K_COMMIT/$f" -o "vendor/anime4k/$(basename $f)"
+done
 
 python3 tools-render.py aplicar
 python3 tools-forge-recetas.py

@@ -52,8 +52,10 @@
 <div id="stage"></div>
 <script src="/nitidez.js"></script>
 <script>
-  // Ruffle 0.8 "high" es MSAA 4x; "16x16" pide el máximo que admita la GPU (8x en WebGL2 de Apple).
-  // En pantallas de alta densidad el canvas ya tiene el doble de píxeles por lado, así que basta con 4x.
+  // Antialias (MSAA) de Ruffle 0.8: "high" = 4x, "medium" = 2x. Es lo que más GPU cuesta después del dibujo
+  // mismo: en la aldea a DPR 1, 8x ("16x16") pedía 24.6 ms de GPU por frame y 4x 16.8 ms, sin diferencia
+  // visible. En pantallas de alta densidad el canvas ya tiene el doble de píxeles por lado y 2x se ve igual
+  // que 4x (32 → 20 ms por frame). Ver INFORME de perf-pagina.
   const highDensity = window.devicePixelRatio >= 2;
   // Resolución interna (supersampling): Ruffle dibuja el canvas a clientWidth × devicePixelRatio y lo
   // vuelve a leer en cada frame, así que multiplicar devicePixelRatio cambia la resolución en vivo.
@@ -70,7 +72,7 @@
     logLevel: 'warn',
     salign: 'T',
     forceAlign: true,
-    quality: highDensity ? 'high' : '16x16',
+    quality: highDensity ? 'medium' : 'high',
     // Las fuentes de dispositivo (Verdana, Tahoma, Arial) las dibuja el navegador en vez del sustituto de Ruffle.
     deviceFontRenderer: 'canvas',
     urlRewriteRules: [

@@ -27,17 +27,22 @@ window.Nitidez = (() => {
   window.requestAnimationFrame = cb => raf(t => { try { cb(t); } finally { despuesDeFrame(); } });
 
   // --- 2. Filtro --------------------------------------------------------------------------------
-  // Anime4K Restore CNN (M), de bloc97/Anime4K (MIT): una red pequeña que devuelve la definición a dibujo
+  // Anime4K Restore CNN, de bloc97/Anime4K (MIT): una red pequeña que devuelve la definición a dibujo
   // de línea agrandado o desenfocado. Aquí sobre todo afila los bitmaps 1x que Ruffle agranda 1.38x
   // (fondos de la aldea y del combate, cartas, paneles); el vectorial y el texto casi no cambian.
-  // NIVELES: cuánto de la corrección se aplica (1 = la de la red; desde 3 salen bordes claros en el texto).
-  const NIVELES = { normal: 2, fuerte: 2.5 };
-  const SHADER = '/anime4k/Anime4K_Restore_CNN_M.glsl';
+  // cantidad: cuánto de la corrección se aplica (1 = la de la red; desde 3 salen bordes claros en el texto).
+  // Normal usa la red S: a 2.5 se ve como la M a 2 y cuesta un tercio de GPU (a DPR 2, +1 ms por frame
+  // frente a +4.3 ms). Fuerte se queda con la M.
+  const NIVELES = {
+    normal: { shader: '/anime4k/Anime4K_Restore_CNN_S.glsl', cantidad: 2.5 },
+    fuerte: { shader: '/anime4k/Anime4K_Restore_CNN_M.glsl', cantidad: 2.5 },
+  };
 
   // --- 3. Motor WebGL2 ------------------------------------------------------------------------------
   let salida = null, gl = null, fuente = null, pasos = null, programaFinal = null;
   let modo = 'off', cantidad = 0, error = null, procesados = 0;
   const texturas = new Map(); // nombre -> {tex, fbo, w, h}
+  const redes = new Map(); // shader -> pasos ya compilados
 
   const VS = `#version 300 es
 in vec2 p; out vec2 v_pos; uniform float NS_FLIP;
@@ -205,15 +210,18 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
   // nivel: 'off', 'normal' o 'fuerte'.
   async function poner(nivel) {
     modo = NIVELES[nivel] ? nivel : 'off';
-    cantidad = NIVELES[modo] || 0;
     error = null;
-    if (modo === 'off') return ocultar();
-    if (pasos) return;
+    if (modo === 'off') { pasos = null; return ocultar(); }
+    const { shader, cantidad: c } = NIVELES[modo];
+    cantidad = c;
     try {
       if (!gl) iniciarGl();
-      const r = await fetch(SHADER);
-      if (!r.ok) throw new Error(`No se pudo leer ${SHADER} (${r.status}); corre sh setup.sh`);
-      pasos = pasosDeHook(await r.text());
+      if (!redes.has(shader)) {
+        const r = await fetch(shader);
+        if (!r.ok) throw new Error(`No se pudo leer ${shader} (${r.status}); corre sh setup.sh`);
+        redes.set(shader, pasosDeHook(await r.text()));
+      }
+      if (modo === nivel) pasos = redes.get(shader); // si cambió de nivel mientras bajaba, manda el último
     } catch (e) { error = String(e && e.message || e); console.error('[nitidez]', e); ocultar(); }
   }
 
