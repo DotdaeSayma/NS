@@ -137,4 +137,10 @@ Los JPEG escalados (y su alfa) están en `patches/arte-escalado/` con `escalado.
 regenerarlos: `uv venv vendor/py && VIRTUAL_ENV=vendor/py uv pip install pillow numpy torch`, baja
 `RealESRGAN_x4plus_anime_6B.pth` (release v0.2.2.4 de xinntao/Real-ESRGAN) a `vendor/modelos/` y
 corre `vendor/py/bin/python tools-escalar-arte.py generar <escena>`. Lo que sale peor (grano de
-papel, metal cepillado, vetas de madera, fondos difuminados a propósito) está en `EXCLUIDOS`.
+papel, metal cepillado, vetas de madera, humo de tinta, patrones casi transparentes, textos que el
+modelo inventa) está en `EXCLUIDOS`, con el motivo.
+
+Los fondos de combate de las misiones (339 bitmaps grandes, ~110 MB de JPEG) no van en el repo: se
+generan en cada copia con `NS_ESCALAR_ARTE=1 sh setup.sh` (instala lo de arriba en `vendor/` y deja
+los JPEG en `vendor/arte-escalado/`; si se corta, la siguiente corrida sigue donde quedó). `aplicar`
+y `validar` usan los dos juegos.
