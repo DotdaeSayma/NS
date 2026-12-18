@@ -1,0 +1,467 @@
+diff --git a/core/src/display_object.rs b/core/src/display_object.rs
+index 24250068..6e4bff56 100644
+--- a/core/src/display_object.rs
++++ b/core/src/display_object.rs
+@@ -268,8 +268,10 @@ pub struct DisplayObjectBase<'gc> {
+ 
+     // The transform of this display object.
+     // (Split into several fields for easier access)
+-    matrix: Cell<Matrix>,
+-    color_transform: Cell<ColorTransform>,
++    #[collect(require_static)]
++    matrix: crate::interp::InterpCell<Matrix>,
++    #[collect(require_static)]
++    color_transform: crate::interp::InterpCell<ColorTransform>,
+     perspective_projection: Cell<Option<PerspectiveProjection>>,
+     tz: Cell<f64>,
+ 
+@@ -413,6 +415,26 @@ impl<'gc> DisplayObjectBase<'gc> {
+         }
+     }
+ 
++    /// Como `transform`, pero con la matriz y el color interpolados entre los dos últimos ticks.
++    fn render_transform(&self, apply_matrix: bool) -> Transform {
++        Transform {
++            matrix: if apply_matrix {
++                self.matrix.render_value()
++            } else {
++                Matrix::IDENTITY
++            },
++            color_transform: self.color_transform.render_value(),
++            perspective_projection: self.perspective_projection.get(),
++            tz: self.tz.get(),
++        }
++    }
++
++    /// No interpolar este objeto en lo que queda del tick actual.
++    pub fn reset_interp(&self) {
++        self.matrix.reset();
++        self.color_transform.reset();
++    }
++
+     pub fn matrix(&self) -> Matrix {
+         self.matrix.get()
+     }
+@@ -733,6 +755,9 @@ impl<'gc> DisplayObjectBase<'gc> {
+ 
+     fn set_visible(&self, value: bool) -> bool {
+         let changed = self.visible() != value;
++        if changed && value {
++            self.reset_interp();
++        }
+         self.set_flag(DisplayObjectFlags::VISIBLE, value);
+         changed
+     }
+@@ -976,7 +1001,11 @@ pub fn render_base<'gc>(
+     }
+ 
+     if options.apply_transform {
+-        let transform = this.base().transform(options.apply_matrix);
++        let transform = if context.is_offscreen || !crate::interp::enabled() {
++            this.base().transform(options.apply_matrix)
++        } else {
++            this.base().render_transform(options.apply_matrix)
++        };
+         context.transform_stack.push(&transform);
+     }
+ 
+@@ -1954,6 +1983,7 @@ pub trait TDisplayObject<'gc>:
+     #[no_dynamic]
+     fn set_parent(self, context: &mut UpdateContext<'gc>, parent: Option<DisplayObject<'gc>>) {
+         let had_parent = self.parent().is_some();
++        self.base().reset_interp();
+         let write = Gc::write(context.gc(), self.base());
+         DisplayObjectBase::set_parent_ignoring_orphan_list(write, parent);
+         let parent_removed = had_parent && parent.is_none();
+diff --git a/core/src/display_object/movie_clip.rs b/core/src/display_object/movie_clip.rs
+index efde9c2d..7ea079db 100644
+--- a/core/src/display_object/movie_clip.rs
++++ b/core/src/display_object/movie_clip.rs
+@@ -1662,6 +1662,10 @@ impl<'gc> MovieClip<'gc> {
+ 
+         let frame_before_rewind = self.current_frame();
+         self.base().set_skip_next_enter_frame(false);
++        // Un goto (o el salto del último frame al primero) es un corte: los hijos no se interpolan.
++        for child in self.iter_render_list() {
++            child.base().reset_interp();
++        }
+ 
+         // Flash gotos are tricky:
+         // 1) Conceptually, a goto should act like the playhead is advancing forward or
+@@ -1838,6 +1842,7 @@ impl<'gc> MovieClip<'gc> {
+                     prev_child.apply_place_object(context, &params.place_object);
+                 }
+                 (PlaceObjectAction::Replace(id), Some(prev_child), _) => {
++                    prev_child.base().reset_interp();
+                     prev_child.replace_with(context, id);
+                     prev_child.apply_place_object(context, &params.place_object);
+                     prev_child.set_place_frame(params.frame);
+@@ -4491,6 +4496,7 @@ impl<'gc, 'a> MovieClip<'gc> {
+             }
+             PlaceObjectAction::Replace(id) => {
+                 if let Some(child) = self.child_by_depth(place_object.depth.into()) {
++                    child.base().reset_interp();
+                     child.replace_with(context, id);
+                     child.apply_place_object(context, &place_object);
+                     child.set_place_frame(self.current_frame());
+diff --git a/core/src/interp.rs b/core/src/interp.rs
+new file mode 100644
+index 00000000..1c6e9154
+--- /dev/null
++++ b/core/src/interp.rs
+@@ -0,0 +1,218 @@
++//! Interpolación de transformaciones entre ticks (prototipo ns3-interp).
++//!
++//! La lógica sigue corriendo a la tasa del SWF (p. ej. 24 ticks/s). Cada objeto guarda su matriz y
++//! su transformación de color de antes del último tick en que cambiaron, y el dibujo presenta un
++//! punto intermedio entre ese estado y el actual según la fase del acumulador de frames
++//! (`alpha` = acumulador / duración del frame). Eso agrega un tick de retraso al dibujo.
++//!
++//! No se interpola:
++//! - un objeto que nació, cambió de padre o de símbolo, o volvió a ser visible en el último tick;
++//! - los hijos de un clip que hizo `goto` (incluye el salto del último frame al primero);
++//! - cambios hechos fuera de un frame (eventos de ratón, timers, `render`): se ven al instante;
++//! - lo que se dibuja fuera de pantalla (caché de bitmap, `BitmapData.draw`).
++
++use ruffle_render::matrix::Matrix;
++use std::cell::Cell;
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
++use swf::{ColorTransform, Fixed8, Twips};
++
++static ENABLED: AtomicBool = AtomicBool::new(false);
++static IN_FRAME: AtomicBool = AtomicBool::new(false);
++static TICK: AtomicU32 = AtomicU32::new(1);
++static ALPHA_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
++static MOVED: AtomicBool = AtomicBool::new(false);
++static INTERPOLATED: AtomicU32 = AtomicU32::new(0);
++
++/// Un salto mayor que esto (en twips, coordenadas locales) se toma como teletransporte: no se interpola.
++const TELEPORT_TWIPS: i32 = 300 * 20;
++
++pub fn set_enabled(on: bool) {
++    ENABLED.store(on, Relaxed);
++}
++pub fn enabled() -> bool {
++    ENABLED.load(Relaxed)
++}
++pub fn begin_frame() {
++    TICK.fetch_add(1, Relaxed);
++    MOVED.store(false, Relaxed);
++    IN_FRAME.store(true, Relaxed);
++}
++pub fn end_frame() {
++    IN_FRAME.store(false, Relaxed);
++}
++pub fn set_alpha(alpha: f32) {
++    ALPHA_BITS.store(alpha.clamp(0.0, 1.0).to_bits(), Relaxed);
++}
++pub fn alpha() -> f32 {
++    f32::from_bits(ALPHA_BITS.load(Relaxed))
++}
++/// ¿Algún objeto cambió de transformación en el último tick? (si no, no hace falta redibujar entre ticks)
++pub fn moved_last_frame() -> bool {
++    MOVED.load(Relaxed)
++}
++/// Objetos interpolados en el último dibujo (para medir).
++pub fn take_interpolated_count() -> u32 {
++    INTERPOLATED.swap(0, Relaxed)
++}
++
++pub trait Lerp: Copy + PartialEq {
++    fn lerp(prev: &Self, cur: &Self, t: f32) -> Self;
++}
++
++#[derive(Clone)]
++pub struct InterpCell<T: Copy> {
++    cur: Cell<T>,
++    prev: Cell<T>,
++    tick: Cell<u32>,
++    valid: Cell<bool>,
++}
++
++impl<T: Copy + Default> Default for InterpCell<T> {
++    fn default() -> Self {
++        Self::new(T::default())
++    }
++}
++
++impl<T: Copy> InterpCell<T> {
++    pub fn new(value: T) -> Self {
++        // Nace en el tick actual y sin estado previo: no se interpola hasta el siguiente tick.
++        Self {
++            cur: Cell::new(value),
++            prev: Cell::new(value),
++            tick: Cell::new(TICK.load(Relaxed)),
++            valid: Cell::new(false),
++        }
++    }
++
++    #[inline]
++    pub fn get(&self) -> T {
++        self.cur.get()
++    }
++
++    /// Olvida el estado previo: en lo que queda de este tick el objeto se dibuja donde está.
++    pub fn reset(&self) {
++        self.tick.set(TICK.load(Relaxed));
++        self.valid.set(false);
++    }
++}
++
++impl<T: Lerp> InterpCell<T> {
++    #[inline]
++    pub fn set(&self, value: T) {
++        if IN_FRAME.load(Relaxed) {
++            let tick = TICK.load(Relaxed);
++            if self.tick.get() != tick {
++                if self.cur.get() == value {
++                    return;
++                }
++                self.prev.set(self.cur.get());
++                self.tick.set(tick);
++                self.valid.set(true);
++                MOVED.store(true, Relaxed);
++            }
++        } else {
++            // Fuera de un frame (ratón, timers): se ve al instante.
++            self.prev.set(value);
++        }
++        self.cur.set(value);
++    }
++
++    /// El valor a dibujar: entre el estado previo y el actual según `alpha`.
++    #[inline]
++    pub fn render_value(&self) -> T {
++        let cur = self.cur.get();
++        if !self.valid.get() || self.tick.get() != TICK.load(Relaxed) || !ENABLED.load(Relaxed) {
++            return cur;
++        }
++        let t = alpha();
++        if t >= 1.0 {
++            return cur;
++        }
++        let prev = self.prev.get();
++        if prev == cur {
++            return cur;
++        }
++        INTERPOLATED.fetch_add(1, Relaxed);
++        T::lerp(&prev, &cur, t)
++    }
++}
++
++fn wrap_angle(a: f32) -> f32 {
++    use std::f32::consts::{PI, TAU};
++    let mut a = a % TAU;
++    if a > PI {
++        a -= TAU;
++    } else if a < -PI {
++        a += TAU;
++    }
++    a
++}
++
++impl Lerp for Matrix {
++    fn lerp(p: &Self, c: &Self, t: f32) -> Self {
++        let dx = c.tx.get() - p.tx.get();
++        let dy = c.ty.get() - p.ty.get();
++        if dx.abs() > TELEPORT_TWIPS || dy.abs() > TELEPORT_TWIPS {
++            return *c;
++        }
++        let tx = Twips::new(p.tx.get() + (dx as f32 * t).round() as i32);
++        let ty = Twips::new(p.ty.get() + (dy as f32 * t).round() as i32);
++        if p.a == c.a && p.b == c.b && p.c == c.c && p.d == c.d {
++            return Matrix { tx, ty, ..*c };
++        }
++        let det0 = p.a * p.d - p.b * p.c;
++        let det1 = c.a * c.d - c.b * c.c;
++        if det0 * det1 < 0.0 {
++            // Volteo (escala negativa que cambia de signo): la parte lineal salta.
++            return Matrix { tx, ty, ..*c };
++        }
++        // Escala, rotación del eje x y del eje y por separado (conserva el sesgo), por el arco corto.
++        let (sx0, sy0) = (p.a.hypot(p.b), p.c.hypot(p.d));
++        let (sx1, sy1) = (c.a.hypot(c.b), c.c.hypot(c.d));
++        let (r0, r1) = (p.b.atan2(p.a), c.b.atan2(c.a));
++        let (k0, k1) = ((-p.c).atan2(p.d), (-c.c).atan2(c.d));
++        let dr = wrap_angle(r1 - r0);
++        let dk = wrap_angle(k1 - k0);
++        if dr.abs() > std::f32::consts::FRAC_PI_2 || dk.abs() > std::f32::consts::FRAC_PI_2 {
++            return Matrix { tx, ty, ..*c };
++        }
++        let sx = sx0 + (sx1 - sx0) * t;
++        let sy = sy0 + (sy1 - sy0) * t;
++        let r = r0 + dr * t;
++        let k = k0 + dk * t;
++        Matrix {
++            a: sx * r.cos(),
++            b: sx * r.sin(),
++            c: -sy * k.sin(),
++            d: sy * k.cos(),
++            tx,
++            ty,
++        }
++    }
++}
++
++fn lerp_fixed8(a: Fixed8, b: Fixed8, t: f32) -> Fixed8 {
++    if a == b {
++        return b;
++    }
++    Fixed8::from_f32(a.to_f32() + (b.to_f32() - a.to_f32()) * t)
++}
++
++fn lerp_i16(a: i16, b: i16, t: f32) -> i16 {
++    (a as f32 + (b as f32 - a as f32) * t).round() as i16
++}
++
++impl Lerp for ColorTransform {
++    fn lerp(p: &Self, c: &Self, t: f32) -> Self {
++        ColorTransform {
++            r_multiply: lerp_fixed8(p.r_multiply, c.r_multiply, t),
++            g_multiply: lerp_fixed8(p.g_multiply, c.g_multiply, t),
++            b_multiply: lerp_fixed8(p.b_multiply, c.b_multiply, t),
++            a_multiply: lerp_fixed8(p.a_multiply, c.a_multiply, t),
++            r_add: lerp_i16(p.r_add, c.r_add, t),
++            g_add: lerp_i16(p.g_add, c.g_add, t),
++            b_add: lerp_i16(p.b_add, c.b_add, t),
++            a_add: lerp_i16(p.a_add, c.a_add, t),
++        }
++    }
++}
+diff --git a/core/src/lib.rs b/core/src/lib.rs
+index e2713e04..0ad8d0cc 100644
+--- a/core/src/lib.rs
++++ b/core/src/lib.rs
+@@ -30,6 +30,7 @@ mod frame_lifecycle;
+ pub mod fte;
+ mod html;
+ mod input;
++pub mod interp;
+ mod library;
+ pub mod limits;
+ pub mod loader;
+diff --git a/core/src/player.rs b/core/src/player.rs
+index 5566a440..610350d7 100644
+--- a/core/src/player.rs
++++ b/core/src/player.rs
+@@ -2012,6 +2012,7 @@ impl Player {
+             return;
+         }
+ 
++        crate::interp::begin_frame();
+         self.update(|context| {
+             // TODO: Is this order correct?
+             run_all_phases_avm2(context);
+@@ -2025,10 +2026,21 @@ impl Player {
+                 (cb.callback)(context, cb.data);
+             }
+         });
++        crate::interp::end_frame();
+ 
+         self.needs_render = true;
+     }
+ 
++    /// Fase dentro del frame actual (0 = recién corrió un tick, 1 = toca el siguiente).
++    pub fn frame_phase(&self) -> f64 {
++        let duration = self.frame_duration().as_millis();
++        if duration <= 0.0 {
++            1.0
++        } else {
++            (self.frame_accumulator.as_millis() / duration).clamp(0.0, 1.0)
++        }
++    }
++
+     #[instrument(level = "debug", skip_all)]
+     pub fn render(&mut self) {
+         let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
+diff --git a/web/src/lib.rs b/web/src/lib.rs
+index b2e5d037..184db73a 100644
+--- a/web/src/lib.rs
++++ b/web/src/lib.rs
+@@ -36,6 +36,11 @@ use ui::WebUiBackend;
+ use url::Url;
+ use wasm_bindgen::convert::FromWasmAbi;
+ use wasm_bindgen::prelude::*;
++
++thread_local! {
++    /// (intervalo medio de requestAnimationFrame en ms, rAF desde el último dibujo)
++    static INTERP_PACE: RefCell<(f64, u32)> = const { RefCell::new((16.67, 0)) };
++}
+ use web_sys::{
+     AddEventListenerOptions, ClipboardEvent, Element, ErrorEvent, EventTarget, FocusEvent,
+     Gamepad as WebGamepad, GamepadButton as WebGamepadButton, HtmlCanvasElement, HtmlElement,
+@@ -1121,6 +1126,9 @@ impl RuffleHandle {
+ 
+     fn tick(self, timestamp: f64) {
+         let mut dt = 0.0;
++        // Interpolación entre ticks (prototipo ns3-interp): se activa con
++        // `window.__ruffleInterp = { on: true, maxFps: 60 }`.
++        let mut interp_cfg: Option<JsValue> = None;
+         let mut new_dimensions = None;
+         let mut gamepad_button_events = Vec::new();
+         let _ = self.with_instance_mut(|instance| {
+@@ -1222,7 +1230,18 @@ impl RuffleHandle {
+ 
+             // Store the timestamp of the last tick.
+             instance.timestamp = Some(timestamp);
++
++            interp_cfg = js_sys::Reflect::get(&instance.window, &JsValue::from_str("__ruffleInterp"))
++                .ok()
++                .filter(|v| v.is_object());
+         });
++        let get_cfg = |key: &str| {
++            interp_cfg
++                .as_ref()
++                .and_then(|c| js_sys::Reflect::get(c, &JsValue::from_str(key)).ok())
++        };
++        let interp_on = get_cfg("on").and_then(|v| v.as_bool()).unwrap_or(false);
++        let interp_max_fps = get_cfg("maxFps").and_then(|v| v.as_f64()).unwrap_or(60.0);
+ 
+         // Tick the Ruffle core.
+         let _ = self.with_core_mut(|core| {
+@@ -1243,11 +1262,44 @@ impl RuffleHandle {
+                 });
+             }
+ 
++            ruffle_core::interp::set_enabled(interp_on);
+             core.tick(FloatDuration::from_millis(dt));
+ 
+             // Render if the core signals a new frame, or if we resized.
+-            if core.needs_render() || new_dimensions.is_some() {
++            let mut render = core.needs_render() || new_dimensions.is_some();
++            if interp_on {
++                let alpha = core.frame_phase() as f32;
++                ruffle_core::interp::set_alpha(alpha);
++                let due = INTERP_PACE.with(|p| {
++                    let mut p = p.borrow_mut();
++                    if dt > 2.0 && dt < 100.0 {
++                        p.0 = p.0 * 0.9 + dt * 0.1;
++                    }
++                    p.1 += 1;
++                    let every = if interp_max_fps > 0.0 {
++                        ((1000.0 / interp_max_fps) / p.0).round().max(1.0) as u32
++                    } else {
++                        1
++                    };
++                    p.1 >= every
++                });
++                render = new_dimensions.is_some()
++                    || (due && (core.needs_render() || ruffle_core::interp::moved_last_frame()));
++                if render {
++                    INTERP_PACE.with(|p| p.borrow_mut().1 = 0);
++                }
++            }
++            if render {
+                 core.render();
++                if let Some(cfg) = &interp_cfg {
++                    let n = ruffle_core::interp::take_interpolated_count();
++                    let _ = js_sys::Reflect::set(cfg, &"objs".into(), &JsValue::from(n));
++                    let _ = js_sys::Reflect::set(
++                        cfg,
++                        &"alpha".into(),
++                        &JsValue::from(ruffle_core::interp::alpha()),
++                    );
++                }
+             }
+         });
+     }

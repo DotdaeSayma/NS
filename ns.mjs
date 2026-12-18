@@ -118,6 +118,16 @@ const front = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
     return res.end(fs.readFileSync(path.join(ROOT, file)));
   }
+  // Ruffle propio (tools-ruffle-interp.sh lo deja en vendor/ruffle-interp/): play.html?ruffle=interp
+  const propio = req.method === 'GET' && pathname.match(/^\/ruffle-([a-z0-9]+)\/([\w.-]+)$/);
+  if (propio) {
+    const file = path.join(ROOT, 'vendor', 'ruffle-' + propio[1], propio[2]);
+    const tipo = { js: 'application/javascript', wasm: 'application/wasm', map: 'application/json' }[file.split('.').pop()];
+    if (tipo && fs.existsSync(file)) {
+      res.writeHead(200, { 'Content-Type': tipo, 'Cache-Control': 'no-store' });
+      return res.end(fs.readFileSync(file));
+    }
+  }
   if (req.method === 'GET' && pathname.startsWith('/ruffle/') && pathname.endsWith('.wasm')) {
     const file = path.join(ROOT, 'vendor', 'package', path.basename(pathname));
     if (fs.existsSync(file)) {

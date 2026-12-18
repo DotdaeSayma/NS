@@ -70,9 +70,20 @@
   let calidad = null;
   try { calidad = localStorage.getItem('ns-calidad'); } catch (e) {}
   if (!['high', 'medium', 'low'].includes(calidad)) calidad = highDensity ? 'medium' : 'high';
+  // Ruffle propio con interpolación entre ticks (tools-ruffle-interp.sh): ?ruffle=interp (o localStorage
+  // 'ns-ruffle'). La lógica sigue a 24 ticks/s y el dibujo sale a la tasa de la pantalla (máximo ?interpfps=60).
+  // ?interp=0 usa el mismo Ruffle propio sin interpolar (para comparar).
+  window.__nsRuffle = '/ruffle/';
+  {
+    const q = new URLSearchParams(location.search);
+    let r = q.get('ruffle');
+    try { r = r || localStorage.getItem('ns-ruffle'); } catch (e) {}
+    if (/^[a-z0-9]+$/.test(r || '') && r !== 'oficial') window.__nsRuffle = '/ruffle-' + r + '/';
+    if (r === 'interp') window.__ruffleInterp = { on: q.get('interp') !== '0', maxFps: Number(q.get('interpfps')) || 60 };
+  }
   window.RufflePlayer = window.RufflePlayer || {};
   window.RufflePlayer.config = {
-    publicPath: '/ruffle/',
+    publicPath: window.__nsRuffle,
     autoplay: 'on',
     unmuteOverlay: 'hidden',
     splashScreen: false,
@@ -97,7 +108,7 @@
     ],
   };
 </script>
-<script src="/ruffle/ruffle.js"></script>
+<script>document.write('<script src="' + window.__nsRuffle + 'ruffle.js"><\/script>');</script>
 <script>
   const params = new URLSearchParams(location.search);
   const uid = params.get('uid') || '1';
