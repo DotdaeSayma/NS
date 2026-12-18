@@ -123,6 +123,13 @@ void main() {
 
   // --- 3. Motor WebGL2 ------------------------------------------------------------------------------
   let salida = null, gl = null, fuente = null, pasos = null, programaFinal = null, programaAA = null;
+  // 3b. Solo lo que cambió: la red se recalcula en los bloques de BLOQUE x BLOQUE px que cambiaron respecto al frame
+  // anterior (más su radio de lectura); en el resto sus texturas ya tienen el resultado. Mismo píxel que recalcularlo todo.
+  const BLOQUE = 8;
+  let fuentes = null, par = 0, programaDif = null, programaDil = null, previo = null; // previo: qué se calculó la última vez
+  let soloCambios = true; // Nitidez.soloCambios = false recalcula siempre todo (para comparar)
+  let ultimosTodo = 0; // frames en que hubo que recalcular todo (Nitidez.estado.completos)
+  let medirCambios = false, cambios = [0, 0]; // diagnóstico: fracción media de bloques recalculados (lee el mapa cada 30 frames)
   let modo = 'off', cantidad = 0, tope = -1, oscuro = -1, mascara = null, error = null, procesados = 0;
   // [tope claro, tope oscuro, máscara desde, máscara hasta] para el paso final (WebGL2 y WebGPU)
   const limites = () => [tope, oscuro >= 0 ? oscuro : tope, mascara ? mascara[0] : 0, mascara ? mascara[1] : 0];
@@ -166,6 +173,14 @@ void main() { v_pos = p * 0.5 + 0.5; if (NS_FLIP > 0.5) v_pos.y = 1.0 - v_pos.y;
     }
     return bloques;
   }
+  // Radio en píxeles de lo que lee un paso alrededor de cada píxel: el mayor desplazamiento literal de sus lecturas
+  // (go_0(-1.0, 1.0), HOOKED_texOff(vec2(1.0, 0.0))...). Si lee vecinos con desplazamientos que no sabemos leer, Infinity.
+  function radioDeBloque(b) {
+    const codigo = b.codigo.join('\n');
+    let r = 0;
+    for (const m of codigo.matchAll(/\(\s*(-?\d+(?:\.\d*)?)\s*,\s*(-?\d+(?:\.\d*)?)\s*\)/g)) r = Math.max(r, Math.abs(+m[1]), Math.abs(+m[2]));
+    return r === 0 && /texOff/.test(codigo) ? Infinity : Math.ceil(r);
+  }
   function pasosDeHook(texto) {
     return bloquesDeHook(texto).map(b => {
       const nombres = [...new Set(b.binds.map(n => n === 'HOOKED' ? 'MAIN' : n))];
@@ -175,16 +190,21 @@ void main() { v_pos = p * 0.5 + 0.5; if (NS_FLIP > 0.5) v_pos.y = 1.0 - v_pos.y;
           `#define ${n}_pos v_pos\n#define ${n}_pt (1.0 / ${real}_size)\n` +
           `#define ${n}_tex(pos) texture(${real}_raw, pos)\n#define ${n}_texOff(off) ${n}_tex(${n}_pos + ${n}_pt * vec2(off))\n`;
       }).join('');
+      // NS_SUCIO: mapa de bloques de BLOQUE px que cambiaron (sección 3b); donde no cambió nada, el paso no escribe y su
+      // textura conserva el valor del frame anterior, que es el mismo que saldría ahora.
       const prog = compilar(`#version 300 es
 precision highp float;
-in vec2 v_pos; out vec4 ns_color;
+in vec2 v_pos; out vec4 ns_color; uniform sampler2D NS_SUCIO; uniform float NS_TODO;
 ${decl}
 ${b.codigo.join('\n')}
-void main() { ns_color = hook(); }`);
+void main() {
+  if (NS_TODO < 0.5 && texelFetch(NS_SUCIO, ivec2(gl_FragCoord.xy) / ${BLOQUE}, 0).r < 0.5) discard;
+  ns_color = hook();
+}`);
       return {
-        prog, binds: nombres, save: b.dirs.SAVE || 'MAIN', w: b.dirs.WIDTH, h: b.dirs.HEIGHT,
+        prog, binds: nombres, save: b.dirs.SAVE || 'MAIN', w: b.dirs.WIDTH, h: b.dirs.HEIGHT, radio: radioDeBloque(b),
         loc: Object.fromEntries(nombres.flatMap(n => [[n + '_raw', gl.getUniformLocation(prog, n + '_raw')], [n + '_size', gl.getUniformLocation(prog, n + '_size')]])),
-        locFlip: gl.getUniformLocation(prog, 'NS_FLIP'),
+        locFlip: gl.getUniformLocation(prog, 'NS_FLIP'), locSucio: gl.getUniformLocation(prog, 'NS_SUCIO'), locTodo: gl.getUniformLocation(prog, 'NS_TODO'),
       };
     });
   }
@@ -231,12 +251,37 @@ void main() { ns_color = hook(); }`);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    fuente = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, fuente);
-    for (const [k, v] of PARAMS_TEX()) gl.texParameteri(gl.TEXTURE_2D, k, v);
-    // FXAA lee entre píxeles: la fuente se filtra lineal (la red y la mezcla leen en el centro de cada píxel, da igual).
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // Dos texturas de fuente, alternadas: la del frame anterior sirve para saber qué cambió.
+    fuentes = [0, 1].map(() => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      for (const [k, v] of PARAMS_TEX()) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      // FXAA lee entre píxeles: la fuente se filtra lineal (la red y la mezcla leen en el centro de cada píxel, da igual).
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      return t;
+    });
+    // Mapa de cambios: 1 por bloque si algún píxel del bloque difiere del frame anterior...
+    programaDif = compilar(`#version 300 es
+precision highp float;
+out vec4 ns_color; uniform sampler2D A, B;
+void main() {
+  ivec2 b = ivec2(gl_FragCoord.xy) * ${BLOQUE}, lim = textureSize(A, 0) - 1;
+  for (int y = 0; y < ${BLOQUE}; y++) for (int x = 0; x < ${BLOQUE}; x++) {
+    ivec2 p = min(b + ivec2(x, y), lim);
+    if (texelFetch(A, p, 0) != texelFetch(B, p, 0)) { ns_color = vec4(1.0); return; }
+  }
+  ns_color = vec4(0.0);
+}`);
+    // ...ensanchado R bloques a cada lado (lo que leen las pasadas de la red alrededor de cada píxel).
+    programaDil = compilar(`#version 300 es
+precision highp float;
+out vec4 ns_color; uniform sampler2D D; uniform int R;
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy), lim = textureSize(D, 0) - 1; float m = 0.0;
+  for (int y = -R; y <= R; y++) for (int x = -R; x <= R; x++) m = max(m, texelFetch(D, clamp(c + ivec2(x, y), ivec2(0), lim), 0).r);
+  ns_color = vec4(m);
+}`);
     // Paso final: mezcla la imagen original con la filtrada (NS_AMOUNT) y la pinta en pantalla.
     programaFinal = compilar(`#version 300 es
 precision highp float;
@@ -267,13 +312,17 @@ void main() {
   function ocultar() { if (salida) salida.style.visibility = 'hidden'; }
 
   function procesar(rc) {
-    const w = rc.width, h = rc.height;
+    const w = rc.width, h = rc.height, ultimo = previo;
+    previo = null;
+    par ^= 1;
+    fuente = fuentes[par];
     gl.bindTexture(gl.TEXTURE_2D, fuente);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, rc);
-    let base = fuente;
+    let base = fuente, anterior = fuentes[par ^ 1];
     if (conAA()) {
-      const dst = textura('NS_AA', w, h);
+      const dst = textura('NS_AA' + par, w, h);
+      anterior = texturas.has('NS_AA' + (par ^ 1)) ? texturas.get('NS_AA' + (par ^ 1)).tex : null;
       gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
       gl.viewport(0, 0, w, h);
       gl.useProgram(programaAA);
@@ -284,7 +333,47 @@ void main() {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       base = dst.tex;
     }
+    // ¿Basta con recalcular lo que cambió? Hace falta que la última vez se haya calculado lo mismo (red, tamaño,
+    // FXAA) sobre el frame anterior y que todas las pasadas sean del tamaño del canvas con un radio conocido.
+    const aa = conAA(), bw = Math.ceil(w / BLOQUE), bh = Math.ceil(h / BLOQUE);
+    let todo = !soloCambios || !ultimo || ultimo.pasos !== pasos || ultimo.w !== w || ultimo.h !== h || ultimo.aa !== aa || !anterior;
+    let radio = 0;
     const tam = { MAIN: [w, h] };
+    for (const paso of pasos || []) {
+      const pw = medida(paso.w, tam, 0), ph = medida(paso.h, tam, 1);
+      if (pw !== w || ph !== h) todo = true;
+      tam[paso.save] = [pw, ph];
+      radio += paso.radio;
+    }
+    if (!isFinite(radio)) todo = true;
+    const sucio = pasos && pasos.length ? textura('NS_SUCIO', bw, bh) : null;
+    if (sucio && !todo) {
+      const dif = textura('NS_DIF', bw, bh);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dif.fbo);
+      gl.viewport(0, 0, bw, bh);
+      gl.useProgram(programaDif);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, base);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, anterior);
+      gl.uniform1i(gl.getUniformLocation(programaDif, 'A'), 0);
+      gl.uniform1i(gl.getUniformLocation(programaDif, 'B'), 1);
+      gl.uniform1f(gl.getUniformLocation(programaDif, 'NS_FLIP'), 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sucio.fbo);
+      gl.useProgram(programaDil);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, dif.tex);
+      gl.uniform1i(gl.getUniformLocation(programaDil, 'D'), 0);
+      gl.uniform1i(gl.getUniformLocation(programaDil, 'R'), Math.ceil(radio / BLOQUE));
+      gl.uniform1f(gl.getUniformLocation(programaDil, 'NS_FLIP'), 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (medirCambios && procesados % 30 === 0) {
+        const px = new Float32Array(bw * bh * 4);
+        gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.FLOAT, px);
+        let n = 0;
+        for (let i = 0; i < px.length; i += 4) if (px[i] > 0.5) n++;
+        cambios[0] += n / (bw * bh); cambios[1]++;
+      }
+    }
+    tam.MAIN = [w, h];
     const fuentesTex = { MAIN: base };
     for (const paso of pasos || []) {
       const pw = medida(paso.w, tam, 0), ph = medida(paso.h, tam, 1);
@@ -301,11 +390,17 @@ void main() {
         gl.uniform1i(paso.loc[n + '_raw'], i);
         gl.uniform2f(paso.loc[n + '_size'], tam[n][0], tam[n][1]);
       });
+      // NS_SUCIO siempre con una textura que no sea el destino (WebGL no deja leer y escribir la misma).
+      gl.activeTexture(gl.TEXTURE0 + paso.binds.length); gl.bindTexture(gl.TEXTURE_2D, sucio.tex);
+      gl.uniform1i(paso.locSucio, paso.binds.length);
+      gl.uniform1f(paso.locTodo, todo ? 1 : 0);
       gl.uniform1f(paso.locFlip, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       fuentesTex[paso.save] = dst.tex;
       tam[paso.save] = [pw, ph];
     }
+    previo = { pasos, w, h, aa };
+    ultimosTodo += todo ? 1 : 0;
     // Una red Upscale (x2) deja MAIN más grande que el canvas de Ruffle: la salida toma ese tamaño.
     const [ow, oh] = tam.MAIN;
     if (salida.width !== ow || salida.height !== oh) { salida.width = ow; salida.height = oh; }
@@ -515,6 +610,7 @@ fn T_${n}(p: vec2<i32>) -> vec4<f32> { return textureLoad(X_${n}, clamp(p, vec2<
     gdev.queue.submit([enc.finish()]);
     gdev.popErrorScope().then(e => { if (e && !gfallo) { gfallo = 'WebGPU: ' + e.message; console.error('[nitidez]', e.message); } });
     procesados++;
+    previo = null; // las texturas del motor WebGL2 ya no corresponden al frame anterior
     ocultar(); // el canvas WebGL2 de encima ya no hace falta
     return true;
   }
@@ -583,11 +679,15 @@ fn T_${n}(p: vec2<i32>) -> vec4<f32> { return textureLoad(X_${n}, clamp(p, vec2<
     poner,
     // Para probar otros filtros desde la consola: Nitidez.definir('prueba', { shader, cantidad, tope }); Nitidez.poner('prueba').
     definir(nombre, nivel) { NIVELES[nombre] = nivel; },
+    get soloCambios() { return soloCambios; },
+    set soloCambios(v) { soloCambios = !!v; },
+    set medirCambios(v) { medirCambios = !!v; cambios = [0, 0]; },
+    get cambios() { return cambios[1] ? +(cambios[0] / cambios[1]).toFixed(3) : null; },
     suavizado,
     get motor() { return motor; },
     set motor(v) { motor = v === 'gl' ? 'gl' : 'gpu'; },
     get frames() { return frames; },
     get webgpu() { return webgpu; },
-    get estado() { return { modo, cantidad, tope, oscuro, mascara, suavizar, error, procesados, frames, pasos: pasos && pasos.length, motor: motor === 'gpu' && gp && !gfallo && gctx ? (gp.pend.size ? 'gpu (compilando)' : 'gpu') : 'gl', gfallo }; },
+    get estado() { return { modo, cantidad, tope, oscuro, mascara, suavizar, error, procesados, completos: ultimosTodo, frames, pasos: pasos && pasos.length, motor: motor === 'gpu' && gp && !gfallo && gctx ? (gp.pend.size ? 'gpu (compilando)' : 'gpu') : 'gl', gfallo }; },
   };
 })();
