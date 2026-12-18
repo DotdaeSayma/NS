@@ -80,8 +80,9 @@
     salign: 'T',
     forceAlign: true,
     quality: calidad,
-    // WebGPU por defecto: en la aldea a DPR 2 bajó GPU 20.1 → 13.8 ms/frame y JS 9.5 → 5.3 ms/frame frente a
-    // wgpu sobre WebGL2. Si el navegador no tiene WebGPU o falla, Ruffle cae solo a wgpu-webgl.
+    // WebGPU por defecto: en la aldea a DPR 2 con Bordes Suaves (4x en ambos) bajó GPU 33.7 → 27.8 ms/frame y
+    // JS 9.6 → 5.3 ms/frame frente a wgpu sobre WebGL2. WebGPU solo admite MSAA 1x o 4x: con Bordes Medios (2x)
+    // Ruffle dibuja a 1x. Si el navegador no tiene WebGPU o falla, Ruffle cae solo a wgpu-webgl.
     // Para comparar: ?renderer=wgpu-webgl (o localStorage 'ns-renderer').
     preferredRenderer: (() => {
       let r = new URLSearchParams(location.search).get('renderer');
