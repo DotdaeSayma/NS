@@ -116,7 +116,12 @@ const front = http.createServer((req, res) => {
   if (req.method === 'GET' && OWN_FILES[pathname]) {
     const [file, type] = OWN_FILES[pathname];
     res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
-    return res.end(fs.readFileSync(path.join(ROOT, file)));
+    let body = fs.readFileSync(path.join(ROOT, file));
+    // Con el Ruffle propio compilado (tools-ruffle-interp.sh), la página lo usa por defecto.
+    if (pathname === '/' && fs.existsSync(path.join(ROOT, 'vendor', 'ruffle-interp', 'ruffle.js'))) {
+      body = body.toString().replace("window.__nsRuffleDefault = 'oficial'; // NS_RUFFLE_DEFAULT", "window.__nsRuffleDefault = 'interp';");
+    }
+    return res.end(body);
   }
   // Ruffle propio (tools-ruffle-interp.sh lo deja en vendor/ruffle-interp/): play.html?ruffle=interp
   const propio = req.method === 'GET' && pathname.match(/^\/ruffle-([a-z0-9]+)\/([\w.-]+)$/);

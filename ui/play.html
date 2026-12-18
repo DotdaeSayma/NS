@@ -70,14 +70,17 @@
   let calidad = null;
   try { calidad = localStorage.getItem('ns-calidad'); } catch (e) {}
   if (!['high', 'medium', 'low'].includes(calidad)) calidad = highDensity ? 'medium' : 'high';
-  // Ruffle propio con interpolación entre ticks (tools-ruffle-interp.sh): ?ruffle=interp (o localStorage
-  // 'ns-ruffle'). La lógica sigue a 24 ticks/s y el dibujo sale a la tasa de la pantalla (máximo ?interpfps=60).
-  // ?interp=0 usa el mismo Ruffle propio sin interpolar (para comparar).
+  // Ruffle propio con interpolación entre ticks y memo de filtros (tools-ruffle-interp.sh). Si está compilado
+  // (vendor/ruffle-interp/), ns.mjs cambia la línea marcada para que sea el de por defecto; ?ruffle=oficial (o
+  // localStorage 'ns-ruffle') elige otro. La lógica sigue a 24 ticks/s y el dibujo sale a la tasa de la pantalla
+  // (máximo ?interpfps=60). ?interp=0 usa el mismo Ruffle propio sin interpolar (para comparar).
   window.__nsRuffle = '/ruffle/';
+  window.__nsRuffleDefault = 'oficial'; // NS_RUFFLE_DEFAULT
   {
     const q = new URLSearchParams(location.search);
     let r = q.get('ruffle');
     try { r = r || localStorage.getItem('ns-ruffle'); } catch (e) {}
+    r = r || window.__nsRuffleDefault;
     if (/^[a-z0-9]+$/.test(r || '') && r !== 'oficial') window.__nsRuffle = '/ruffle-' + r + '/';
     if (r === 'interp') window.__ruffleInterp = { on: q.get('interp') !== '0', maxFps: Number(q.get('interpfps')) || 60, auto: q.get('interpauto') !== '0' };
   }
@@ -91,14 +94,14 @@
     salign: 'T',
     forceAlign: true,
     quality: calidad,
-    // WebGPU por defecto (si el navegador no lo tiene, Ruffle cae solo a wgpu-webgl): ~45% menos JS por frame
-    // que wgpu-webgl y menos GPU. WebGPU solo admite MSAA 1x o 4x; con Bordes Medios dibuja a 1x y nitidez.js
-    // suaviza los bordes con FXAA (unos 0.3 ms de GPU), que en recortes 1:1 a DPR 2 queda como el MSAA 2x de
-    // WebGL. Ver informe ns3-costo. Para comparar: ?renderer=wgpu-webgl (o localStorage 'ns-renderer').
+    // wgpu sobre WebGL2 por defecto: con MSAA 2x en Retina es la calidad de referencia. Con el Ruffle propio
+    // (memo de filtros + interpolación) da 60 fps a DPR 2 en aldea, Jutsu, Perfil y combate (informe ns3-integra).
+    // WebGPU solo admite MSAA 1x (aquí con FXAA) o 4x: el 1x se ve con dientes y el 4x no cabe en 16.7 ms en
+    // Jutsu ni en combate. Para probarlo: ?renderer=webgpu (o localStorage 'ns-renderer').
     preferredRenderer: (() => {
       let r = new URLSearchParams(location.search).get('renderer');
       try { r = r || localStorage.getItem('ns-renderer'); } catch (e) {}
-      return ['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r) ? r : 'webgpu';
+      return ['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r) ? r : 'wgpu-webgl';
     })(),
     // Las fuentes de dispositivo (Verdana, Tahoma, Arial) las dibuja el navegador en vez del sustituto de Ruffle.
     deviceFontRenderer: 'canvas',
