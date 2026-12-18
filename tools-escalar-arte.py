@@ -2,7 +2,8 @@
 
 Uso:
   python3 tools-escalar-arte.py censo [--json archivo.json] [escena|archivo.swf ...]
-  python3 tools-escalar-arte.py generar [escena|archivo.swf ...]     (necesita vendor/py y el modelo)
+  python3 tools-escalar-arte.py generar [--local] [--min-area N] [escena|archivo.swf ...]
+                                                                     (necesita vendor/py y el modelo)
   python3 tools-escalar-arte.py aplicar [carpeta]
   python3 tools-escalar-arte.py validar [carpeta]
 
@@ -50,8 +51,17 @@ spec.loader.exec_module(A)
 
 DEFAULT_ROOT = 'upstream/web'
 SWF_DIR = 'cdn/swf/latest/swf'
-OUT_DIR = os.path.join(HERE, 'patches', 'arte-escalado')
+# Dos juegos de bitmaps escalados: los del repo (escenas de siempre, en patches/) y los locales
+# (misiones de combate: ~40 MB de JPEG, se generan en cada copia con `generar --local combate`).
+DIRS = {'repo': os.path.join(HERE, 'patches', 'arte-escalado'), 'local': os.path.join(HERE, 'vendor', 'arte-escalado')}
+OUT_DIR = DIRS['repo']
 MANIFEST = os.path.join(OUT_DIR, 'escalado.json')
+
+
+def use(tier):
+    global OUT_DIR, MANIFEST
+    OUT_DIR = DIRS[tier]
+    MANIFEST = os.path.join(OUT_DIR, 'escalado.json')
 MODEL = os.path.join(HERE, 'vendor', 'modelos', 'RealESRGAN_x4plus_anime_6B.pth')
 
 TARGET = 2.5          # texels por px de escenario despues de escalar (Retina a pantalla completa)
@@ -70,6 +80,9 @@ _PANELES = [f'{SWF_DIR}/panels/{n}.swf' for n in ('Panel_New_Daily_Login', 'achi
                                                    'reward_alert', 'mission_2')]
 ESCENAS = {
     'aldea': ['ninja_saga.swf', f'{SWF_DIR}/maps/map_1.swf'] + _LIB + _PANELES,
+    'tienda': [f'{SWF_DIR}/panels/shop_new.swf'],
+    # Fondos de combate: cada mision trae el suyo (128 de 960x550). Van al juego local.
+    'combate': [f'{SWF_DIR}/mission/*.swf'],
 }
 
 # Bitmaps que salen peor escalados: se quedan como estan. El modelo convierte el grano fino (metal
@@ -116,6 +129,7 @@ EXCLUIDOS = {
     (f'{SWF_DIR}/panels/mission_complete.swf', 16): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
     (f'{SWF_DIR}/panels/reward_alert.swf', 4): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
     ('ninja_saga.swf', 724): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
+    (f'{SWF_DIR}/panels/shop_new.swf', 24): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
 }
 
 
@@ -174,7 +188,7 @@ def census_swf(args):
         if code in A.BITMAP_TAGS:
             current[struct.unpack_from('<H', body, start)[0]] = (A.tag_digest(body, start, end),
                                                                  hashlib.sha256(bytes(body[start:end])).hexdigest())
-    mine = {e['bitmap']: e['nuevo'] for e in load_manifest() if e['swf'] == rel}
+    mine = {e['bitmap']: e['nuevo'] for e in all_entries() if e['swf'] == rel}
     jpeg_tables = None
     for code, start, end, _ in A.walk_tags(before):
         if code == 8:
@@ -202,10 +216,14 @@ def census_swf(args):
 
 def resolve(args, root):
     """Escenas o rutas -> lista de SWF relativos a root."""
-    names = args or list(ESCENAS)
+    import glob
+    names = args or ['aldea', 'tienda']
     files = []
     for name in names:
-        group = ESCENAS.get(name, [name])
+        group = []
+        for pattern in ESCENAS.get(name, [name]):
+            found = sorted(glob.glob(os.path.join(root, pattern))) if '*' in pattern else [os.path.join(root, pattern)]
+            group += [os.path.relpath(f, root) for f in found if f.endswith('.swf')]
         for rel in group:
             if rel.startswith(root + os.sep):
                 rel = os.path.relpath(rel, root)
@@ -448,6 +466,16 @@ def new_tag_data(bitmap_id, jpeg, alpha):
     return 35, struct.pack('<HI', bitmap_id, len(jpeg)) + jpeg + alpha
 
 
+def all_entries():
+    entries = []
+    for tier in DIRS:
+        path = os.path.join(DIRS[tier], 'escalado.json')
+        if os.path.exists(path):
+            with open(path) as handle:
+                entries += json.load(handle)
+    return entries
+
+
 def load_manifest():
     if not os.path.exists(MANIFEST):
         return []
@@ -472,8 +500,17 @@ def stored_ok(entry):
         return False
 
 
-def run_generate(args, root):
+def run_generate(args, root, local=False, min_area=None):
     import time
+    global MIN_AREA
+    if min_area:
+        MIN_AREA = min_area
+    if local:
+        use('repo')
+        in_repo = {(e['swf'], e['bitmap']) for e in load_manifest()}
+        use('local')
+    else:
+        in_repo = set()
     entries = {(e['swf'], e['bitmap']): e for e in load_manifest()}
     for key in [k for k in entries if k in EXCLUIDOS]:
         for name in (entries[key]['jpeg'], entries[key].get('alfa')):
@@ -483,7 +520,7 @@ def run_generate(args, root):
     files = resolve(args, root)
     chosen = []
     for rel in files:
-        chosen += [e for e in census_swf((rel, root)) if candidate(e)[0]]
+        chosen += [e for e in census_swf((rel, root)) if candidate(e)[0] and (e['swf'], e['id']) not in in_repo]
     os.makedirs(OUT_DIR, exist_ok=True)
     for entry in chosen:
         key = (entry['swf'], entry['id'])
@@ -612,6 +649,13 @@ def by_swf(entries):
 
 
 def run_apply(root):
+    for tier in DIRS:
+        use(tier)
+        if tier == 'repo' or os.path.exists(MANIFEST):
+            apply_tier(root, tier)
+
+
+def apply_tier(root, tier):
     entries = load_manifest()
     scaled = already = 0
     for rel, group in sorted(by_swf(entries).items()):
@@ -624,7 +668,7 @@ def run_apply(root):
         already += done
         for note in notes:
             print(f'  {rel}: {note}')
-    print(f'Bitmaps escalados: {scaled} ahora, {already} ya estaban (manifiesto: {len(entries)})')
+    print(f'Bitmaps escalados ({tier}): {scaled} ahora, {already} ya estaban (manifiesto: {len(entries)})')
 
 
 # --- Validar ---------------------------------------------------------------------------------
@@ -680,6 +724,16 @@ def validate_swf(args):
 
 
 def run_validate(root):
+    bad = 0
+    for tier in DIRS:
+        use(tier)
+        if tier == 'repo' or os.path.exists(MANIFEST):
+            bad += validate_tier(root, tier)
+    if bad:
+        sys.exit(1)
+
+
+def validate_tier(root, tier):
     groups = by_swf(load_manifest())
     with multiprocessing.Pool() as pool:
         results = pool.map(validate_swf, [(root, rel, group) for rel, group in sorted(groups.items())])
@@ -689,10 +743,9 @@ def run_validate(root):
             print(f'  MAL {rel}: {problem}')
         bad += bool(problems)
     total = sum(len(g) for g in groups.values())
-    print(f'SWF: {len(groups)}; bitmaps escalados: {total}; rellenos revisados: {sum(r[1] for r in results)}; '
-          f'peor diferencia de tamano en pantalla: {max([r[2] for r in results] or [0]):.3f} twips; con problemas: {bad}')
-    if bad:
-        sys.exit(1)
+    print(f'{tier}: SWF {len(groups)}; bitmaps escalados {total}; rellenos revisados {sum(r[1] for r in results)}; '
+          f'peor diferencia de tamano en pantalla {max([r[2] for r in results] or [0]):.3f} twips; con problemas {bad}')
+    return bad
 
 
 def main(argv):
@@ -701,6 +754,14 @@ def main(argv):
         sys.exit(2)
     args = argv[2:]
     json_path = None
+    local = '--local' in args
+    if local:
+        args.remove('--local')
+    min_area = None
+    if '--min-area' in args:
+        index = args.index('--min-area')
+        min_area = int(args[index + 1])
+        del args[index:index + 2]
     if '--json' in args:
         index = args.index('--json')
         json_path = args[index + 1]
@@ -708,7 +769,7 @@ def main(argv):
     if argv[1] == 'censo':
         run_census(args, DEFAULT_ROOT, json_path)
     elif argv[1] == 'generar':
-        run_generate(args, DEFAULT_ROOT)
+        run_generate(args, DEFAULT_ROOT, local, min_area)
     elif argv[1] == 'aplicar':
         run_apply(args[0] if args else DEFAULT_ROOT)
     else:
