@@ -41,6 +41,8 @@ python3 tools-skill-data.py
 python3 tools-calidad-arte.py aplicar
 # Farolitos de la aldea: 22 capas `add` (22 pasadas de GPU a pantalla completa) -> multiplicador de color.
 python3 tools-fusion-mapa.py aplicar
+# Bitmaps del arte escalados con Real-ESRGAN anime6B (JPEG ya generados en patches/arte-escalado).
+python3 tools-escalar-arte.py aplicar
 # Ruffle propio que interpola entre ticks (prototipo; play.html?ruffle=interp). Opcional: baja Rust y Ruffle
 # y compila ~5 min la primera vez. Se activa con NS_RUFFLE_INTERP=1 sh setup.sh.
 if [ "${NS_RUFFLE_INTERP:-0}" = 1 ]; then sh tools-ruffle-interp.sh; fi
