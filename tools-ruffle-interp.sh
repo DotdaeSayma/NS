@@ -2,6 +2,8 @@
 # Compila Ruffle 0.8.0 (repo oficial) con patches/ruffle-interp.patch: la lógica sigue a la tasa del SWF
 # (24 ticks/s) y el dibujo sale a la tasa de la pantalla interpolando matriz y color entre los dos últimos
 # ticks. Deja el paquete web en vendor/ruffle-interp/ (lo sirve ns.mjs; se elige con play.html?ruffle=interp).
+# Incluye core/src/filter_memo.rs: guarda por objeto las texturas ya filtradas (glows del HUD) y las reutiliza
+# cuando el mismo estado se repite (clave = hash exacto de lo que se iba a dibujar): mismo píxel, ~60% menos pasadas.
 #
 # Idempotente: si vendor/ruffle-interp/.parche coincide con el hash del parche, no hace nada.
 # Todo queda dentro de RUFFLE_BUILD_DIR (por defecto vendor/ruffle-build/): rustup oficial con su propio

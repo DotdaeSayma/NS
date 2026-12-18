@@ -1,8 +1,50 @@
+diff --git a/core/src/bitmap/bitmap_data.rs b/core/src/bitmap/bitmap_data.rs
+index 851671aa..f2c1b388 100644
+--- a/core/src/bitmap/bitmap_data.rs
++++ b/core/src/bitmap/bitmap_data.rs
+@@ -914,6 +914,7 @@ impl<'gc> BitmapRawData<'gc> {
+         let handle = self.bitmap_handle(renderer);
+         match &self.dirty_state {
+             DirtyState::CpuModified(region) => {
++                crate::filter_memo::bump(&handle);
+                 if let Err(e) = renderer.update_texture(
+                     &handle,
+                     Bitmap::new(
+diff --git a/core/src/bitmap/operations.rs b/core/src/bitmap/operations.rs
+index 0bc7421e..08878b53 100644
+--- a/core/src/bitmap/operations.rs
++++ b/core/src/bitmap/operations.rs
+@@ -1285,6 +1285,7 @@ pub fn apply_filter<'gc>(
+     let (target, _) = target.overwrite_cpu_pixels_from_gpu(context.gc());
+     let mut write = target.borrow_mut(context.gc());
+     let dest = write.bitmap_handle(context.renderer);
++    crate::filter_memo::bump(&dest);
+ 
+     let sync_handle = context.renderer.apply_filter(
+         source_handle,
+@@ -1556,6 +1557,7 @@ pub fn draw<'gc>(
+         cache_draws.is_empty(),
+         "BitmapData.draw() should not use cacheAsBitmap"
+     );
++    crate::filter_memo::bump(&handle);
+     let image = context
+         .renderer
+         .render_offscreen(handle, commands, quality, dirty_region);
 diff --git a/core/src/display_object.rs b/core/src/display_object.rs
-index 24250068..6e4bff56 100644
+index 24250068..39d8b58f 100644
 --- a/core/src/display_object.rs
 +++ b/core/src/display_object.rs
-@@ -268,8 +268,10 @@ pub struct DisplayObjectBase<'gc> {
+@@ -112,6 +112,9 @@ pub struct BitmapCache {
+ 
+     /// Whether we warned that this bitmap was too large to be cached
+     warned_for_oversize: bool,
++
++    /// Texturas ya filtradas de estados anteriores (ver `filter_memo`).
++    memo: crate::filter_memo::Memo,
+ }
+ 
+ impl BitmapCache {
+@@ -268,8 +271,10 @@ pub struct DisplayObjectBase<'gc> {
  
      // The transform of this display object.
      // (Split into several fields for easier access)
@@ -15,7 +57,7 @@ index 24250068..6e4bff56 100644
      perspective_projection: Cell<Option<PerspectiveProjection>>,
      tz: Cell<f64>,
  
-@@ -413,6 +415,26 @@ impl<'gc> DisplayObjectBase<'gc> {
+@@ -413,6 +418,26 @@ impl<'gc> DisplayObjectBase<'gc> {
          }
      }
  
@@ -42,7 +84,7 @@ index 24250068..6e4bff56 100644
      pub fn matrix(&self) -> Matrix {
          self.matrix.get()
      }
-@@ -733,6 +755,9 @@ impl<'gc> DisplayObjectBase<'gc> {
+@@ -733,6 +758,9 @@ impl<'gc> DisplayObjectBase<'gc> {
  
      fn set_visible(&self, value: bool) -> bool {
          let changed = self.visible() != value;
@@ -52,7 +94,7 @@ index 24250068..6e4bff56 100644
          self.set_flag(DisplayObjectFlags::VISIBLE, value);
          changed
      }
-@@ -976,7 +1001,11 @@ pub fn render_base<'gc>(
+@@ -976,7 +1004,11 @@ pub fn render_base<'gc>(
      }
  
      if options.apply_transform {
@@ -65,7 +107,87 @@ index 24250068..6e4bff56 100644
          context.transform_stack.push(&transform);
      }
  
-@@ -1954,6 +1983,7 @@ pub trait TDisplayObject<'gc>:
+@@ -1072,7 +1104,7 @@ pub fn render_base<'gc>(
+     };
+ 
+     // We can't hold `cache` (which will hold `base`), so this is split up
+-    if let Some(cache_info) = cache_info {
++    if let Some(mut cache_info) = cache_info {
+         // In order to render an object to a texture, we need to draw its entire bounds.
+         // Calculate the offset from tx/ty in order to accommodate any drawings that extend the bounds
+         // negatively
+@@ -1106,12 +1138,64 @@ pub fn render_base<'gc>(
+                 stage: context.stage,
+             };
+             this.render_self(&mut offscreen_context);
+-            offscreen_context.cache_draws.push(BitmapCacheEntry {
+-                handle: cache_info.bitmap.handle.clone(),
+-                commands: offscreen_context.commands,
+-                clear: this.opaque_background().unwrap_or_default(),
+-                filters: cache_info.filters,
+-            });
++            let commands = offscreen_context.commands;
++            let clear = this.opaque_background().unwrap_or_default();
++            let (w, h) = (cache_info.bitmap.width, cache_info.bitmap.height);
++            let m = &cache_info.base_transform.matrix;
++            let mut memo_key = None;
++            let mut target = cache_info.bitmap.handle.clone();
++            if let Some(cache) = &mut *this.base().bitmap_cache_mut()
++                && cache.memo.active()
++                && let Some(key) = crate::filter_memo::key(
++                    &commands,
++                    &cache_info.filters,
++                    clear,
++                    format_args!(
++                        "{w}x{h}|{}x{}|{:?}|{:?}|{},{},{},{}",
++                        cache.source_width, cache.source_height, cache_info.draw_offset,
++                        cache_info.base_transform.perspective_projection,
++                        m.a, m.b, m.c, m.d
++                    ),
++                )
++            {
++                match cache.memo.lookup(key, &target, w, h) {
++                    crate::filter_memo::Lookup::Hit(bitmap) => {
++                        cache.bitmap = Some(bitmap.clone());
++                        cache_info.bitmap = bitmap;
++                        cache_info.dirty = false;
++                    }
++                    crate::filter_memo::Lookup::Miss(free) => {
++                        let handle = match free {
++                            Some(handle) => Some(handle),
++                            None => NonZero::new(w)
++                                .zip(NonZero::new(h))
++                                .and_then(|(nw, nh)| context.renderer.create_empty_texture(nw, nh).ok()),
++                        };
++                        if let Some(handle) = handle {
++                            target = handle.clone();
++                            let bitmap = BitmapInfo { handle, width: w, height: h };
++                            cache.bitmap = Some(bitmap.clone());
++                            cache_info.bitmap = bitmap;
++                            memo_key = Some(key);
++                        }
++                    }
++                    crate::filter_memo::Lookup::Bypass => {}
++                }
++            }
++            if cache_info.dirty {
++                crate::filter_memo::bump(&target);
++                if let Some(key) = memo_key
++                    && let Some(cache) = &mut *this.base().bitmap_cache_mut()
++                {
++                    cache.memo.insert(key, cache_info.bitmap.clone(), commands.clone());
++                }
++                context.cache_draws.push(BitmapCacheEntry {
++                    handle: target,
++                    commands,
++                    clear,
++                    filters: cache_info.filters.clone(),
++                });
++            }
+         }
+ 
+         // When rendering it back, ensure we're only keeping the translation - scale/rotation is within the image already
+@@ -1954,6 +2038,7 @@ pub trait TDisplayObject<'gc>:
      #[no_dynamic]
      fn set_parent(self, context: &mut UpdateContext<'gc>, parent: Option<DisplayObject<'gc>>) {
          let had_parent = self.parent().is_some();
@@ -104,6 +226,269 @@ index efde9c2d..7ea079db 100644
                      child.replace_with(context, id);
                      child.apply_place_object(context, &place_object);
                      child.set_place_frame(self.current_frame());
+diff --git a/core/src/filter_memo.rs b/core/src/filter_memo.rs
+new file mode 100644
+index 00000000..27f5c5e0
+--- /dev/null
++++ b/core/src/filter_memo.rs
+@@ -0,0 +1,257 @@
++//! Memo de cachés de bitmap con filtros (ns3-integra).
++//!
++//! Ruffle guarda una sola textura por objeto con `cacheAsBitmap`/filtros y la rehace entera (dibujo +
++//! filtros) cada vez que algo cambia. En Ninja Saga los glows del HUD "laten": el filtro cambia en cada
++//! tick, pero recorre siempre los mismos ~20 estados en bucle. Esta memo guarda varias texturas ya
++//! filtradas por objeto, indexadas por un hash exacto de lo que se iba a dibujar (comandos con sus
++//! transformaciones, filtros, color de fondo, tamaño y matriz). Si el estado se repite, se reutiliza la
++//! textura y no se dibuja ni se filtra nada: el resultado es el mismo píxel a píxel.
++//!
++//! Corrección:
++//! - Cada entrada guarda una copia de su lista de comandos, así los `Arc` de las formas y bitmaps que
++//!   aparecen en la clave siguen vivos y su dirección no puede reutilizarse (sin ABA).
++//! - El contenido de una textura que cambia sin cambiar de handle (caché de un hijo que se redibuja,
++//!   `BitmapData` modificado por script) sube una "generación" por handle que entra en la clave.
++
++use ruffle_render::bitmap::{BitmapHandle, BitmapInfo};
++use ruffle_render::commands::{Command, CommandList, RenderBlendMode};
++use ruffle_render::filters::Filter;
++use std::cell::{Cell, RefCell};
++use std::collections::HashMap;
++use std::fmt::Write as _;
++use std::hash::{DefaultHasher, Hasher};
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
++use swf::Color;
++
++/// Entradas por objeto: el latido de los glows del HUD dura 20 ticks.
++const MAX_ENTRIES: usize = 24;
++/// Píxeles máximos de una entrada (texturas mayores no se memorizan: se comportan como siempre).
++const MAX_ENTRY_PIXELS: u64 = 700_000;
++/// Presupuesto global de píxeles en memo (~256 MB RGBA).
++const MAX_TOTAL_PIXELS: u64 = 64_000_000;
++/// Fallos seguidos sin ningún acierto tras los que un objeto deja de memorizar.
++const GIVE_UP_MISSES: u32 = 40;
++
++static ENABLED: AtomicBool = AtomicBool::new(true);
++static HITS: AtomicU32 = AtomicU32::new(0);
++static MISSES: AtomicU32 = AtomicU32::new(0);
++static BYPASS: AtomicU32 = AtomicU32::new(0);
++
++thread_local! {
++    static GENS: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
++    static TOTAL_PIXELS: Cell<u64> = const { Cell::new(0) };
++    static ENTRIES: Cell<u64> = const { Cell::new(0) };
++}
++
++pub fn set_enabled(on: bool) {
++    ENABLED.store(on, Relaxed);
++}
++pub fn enabled() -> bool {
++    ENABLED.load(Relaxed)
++}
++/// (aciertos, fallos, sin memo) desde la última llamada, y (entradas, megapíxeles) vivos.
++pub fn take_stats() -> (u32, u32, u32, u64, u64) {
++    (
++        HITS.swap(0, Relaxed),
++        MISSES.swap(0, Relaxed),
++        BYPASS.swap(0, Relaxed),
++        ENTRIES.with(|e| e.get()),
++        TOTAL_PIXELS.with(|t| t.get()) / 1_000_000,
++    )
++}
++
++fn ptr(handle: &BitmapHandle) -> usize {
++    std::sync::Arc::as_ptr(&handle.0) as *const () as usize
++}
++
++/// El contenido de esta textura cambió (se redibujó o se escribió desde script).
++pub fn bump(handle: &BitmapHandle) {
++    GENS.with(|g| *g.borrow_mut().entry(ptr(handle)).or_insert(0) += 1);
++}
++fn gen_of(p: usize) -> u64 {
++    GENS.with(|g| g.borrow().get(&p).copied().unwrap_or(0))
++}
++
++struct HashWriter<'a>(&'a mut DefaultHasher);
++impl std::fmt::Write for HashWriter<'_> {
++    fn write_str(&mut self, s: &str) -> std::fmt::Result {
++        self.0.write(s.as_bytes());
++        Ok(())
++    }
++}
++
++fn hash_commands(h: &mut DefaultHasher, list: &CommandList) -> bool {
++    h.write_usize(list.commands.len());
++    for c in &list.commands {
++        let mut w = HashWriter(h);
++        match c {
++            Command::RenderBitmap { bitmap, transform, smoothing, pixel_snapping, region } => {
++                let p = ptr(bitmap);
++                let _ = write!(w, "B{p}:{}:{transform:?}{smoothing}{pixel_snapping:?}{region:?}", gen_of(p));
++            }
++            Command::RenderShape { shape, transform } => {
++                let p = std::sync::Arc::as_ptr(&shape.0) as *const () as usize;
++                let _ = write!(w, "S{p}:{transform:?}");
++            }
++            // Stage3D cambia por fuera: no se memoriza.
++            Command::RenderStage3D { .. } => return false,
++            Command::DrawRect { color, matrix } => {
++                let _ = write!(w, "R{color:?}{matrix:?}");
++            }
++            Command::DrawLine { color, matrix } => {
++                let _ = write!(w, "L{color:?}{matrix:?}");
++            }
++            Command::DrawLineRect { color, matrix } => {
++                let _ = write!(w, "LR{color:?}{matrix:?}");
++            }
++            Command::PushMask => h.write_u8(1),
++            Command::ActivateMask => h.write_u8(2),
++            Command::DeactivateMask => h.write_u8(3),
++            Command::PopMask => h.write_u8(4),
++            Command::Blend(inner, mode) => {
++                match mode {
++                    RenderBlendMode::Builtin(b) => {
++                        let _ = write!(w, "blend{b:?}");
++                    }
++                    RenderBlendMode::Shader(_) => return false,
++                }
++                if !hash_commands(h, inner) {
++                    return false;
++                }
++            }
++            Command::RenderAlphaMask { maskee_commands, mask_commands } => {
++                h.write_u8(5);
++                if !hash_commands(h, maskee_commands) || !hash_commands(h, mask_commands) {
++                    return false;
++                }
++            }
++        }
++    }
++    true
++}
++
++/// Clave exacta de un dibujo de caché. `None` si no se puede memorizar.
++pub fn key(
++    commands: &CommandList,
++    filters: &[Filter],
++    clear: Color,
++    extra: std::fmt::Arguments<'_>,
++) -> Option<u64> {
++    let mut h = DefaultHasher::new();
++    if !hash_commands(&mut h, commands) {
++        return None;
++    }
++    let mut w = HashWriter(&mut h);
++    let _ = write!(w, "F{filters:?}C{clear:?}X{extra}");
++    Some(h.finish())
++}
++
++struct Entry {
++    key: u64,
++    bitmap: BitmapInfo,
++    _commands: CommandList,
++    last_use: u64,
++}
++
++impl Entry {
++    fn pixels(&self) -> u64 {
++        self.bitmap.width as u64 * self.bitmap.height as u64
++    }
++}
++
++impl Drop for Entry {
++    fn drop(&mut self) {
++        let px = self.pixels();
++        TOTAL_PIXELS.with(|t| t.set(t.get().saturating_sub(px)));
++        ENTRIES.with(|e| e.set(e.get().saturating_sub(1)));
++    }
++}
++
++/// Memo de un objeto. Al clonar el objeto, la copia empieza vacía.
++#[derive(Default)]
++pub struct Memo {
++    entries: Vec<Entry>,
++    clock: u64,
++    misses_in_row: u32,
++    given_up: bool,
++}
++
++impl Clone for Memo {
++    fn clone(&self) -> Self {
++        Memo::default()
++    }
++}
++
++impl std::fmt::Debug for Memo {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "Memo({} entradas)", self.entries.len())
++    }
++}
++
++pub enum Lookup {
++    /// Ya está: usar esta textura sin dibujar.
++    Hit(BitmapInfo),
++    /// No está: dibujar en esta textura (no pertenece a ninguna entrada viva) y luego `insert`.
++    Miss(Option<BitmapHandle>),
++    /// No memorizar este objeto: dibujar como siempre.
++    Bypass,
++}
++
++impl Memo {
++    pub fn active(&self) -> bool {
++        enabled() && !self.given_up
++    }
++
++    /// Busca la clave. En un fallo devuelve, si la hay, una textura de `width`x`height` libre para
++    /// reciclar (la de la entrada menos usada si la memo está llena), para no crear una por fallo.
++    pub fn lookup(&mut self, key: u64, current: &BitmapHandle, width: u32, height: u32) -> Lookup {
++        if !self.active() || width as u64 * height as u64 > MAX_ENTRY_PIXELS {
++            BYPASS.fetch_add(1, Relaxed);
++            return Lookup::Bypass;
++        }
++        self.clock += 1;
++        if let Some(e) = self.entries.iter_mut().find(|e| e.key == key) {
++            e.last_use = self.clock;
++            self.misses_in_row = 0;
++            HITS.fetch_add(1, Relaxed);
++            return Lookup::Hit(e.bitmap.clone());
++        }
++        MISSES.fetch_add(1, Relaxed);
++        self.misses_in_row += 1;
++        if self.misses_in_row > GIVE_UP_MISSES {
++            // Contenido que nunca se repite (contadores, animaciones largas): soltar la memo.
++            self.given_up = true;
++            self.entries.clear();
++            return Lookup::Bypass;
++        }
++        let cur = ptr(current);
++        if !self.entries.iter().any(|e| ptr(&e.bitmap.handle) == cur) {
++            return Lookup::Miss(Some(current.clone()));
++        }
++        // Memo llena (la del objeto o el presupuesto global): recicla la entrada menos usada del objeto.
++        let full = self.entries.len() >= MAX_ENTRIES
++            || TOTAL_PIXELS.with(|t| t.get()) + width as u64 * height as u64 > MAX_TOTAL_PIXELS;
++        if full && !self.entries.is_empty() {
++            let (i, _) = self.entries.iter().enumerate().min_by_key(|(_, e)| e.last_use).unwrap();
++            let old = self.entries.swap_remove(i);
++            if old.bitmap.width == width && old.bitmap.height == height {
++                return Lookup::Miss(Some(old.bitmap.handle.clone()));
++            }
++        }
++        Lookup::Miss(None)
++    }
++
++    pub fn insert(&mut self, key: u64, bitmap: BitmapInfo, commands: CommandList) {
++        let px = bitmap.width as u64 * bitmap.height as u64;
++        if TOTAL_PIXELS.with(|t| t.get()) + px > MAX_TOTAL_PIXELS {
++            return;
++        }
++        if self.entries.len() >= MAX_ENTRIES {
++            let (i, _) = self.entries.iter().enumerate().min_by_key(|(_, e)| e.last_use).unwrap();
++            self.entries.swap_remove(i);
++        }
++        TOTAL_PIXELS.with(|t| t.set(t.get() + px));
++        ENTRIES.with(|e| e.set(e.get() + 1));
++        self.entries.push(Entry { key, bitmap, _commands: commands, last_use: self.clock });
++    }
++}
 diff --git a/core/src/interp.rs b/core/src/interp.rs
 new file mode 100644
 index 00000000..e09c926e
@@ -344,14 +729,15 @@ index 00000000..e09c926e
 +    }
 +}
 diff --git a/core/src/lib.rs b/core/src/lib.rs
-index e2713e04..0ad8d0cc 100644
+index e2713e04..4bfa67b4 100644
 --- a/core/src/lib.rs
 +++ b/core/src/lib.rs
-@@ -30,6 +30,7 @@ mod frame_lifecycle;
+@@ -30,6 +30,8 @@ mod frame_lifecycle;
  pub mod fte;
  mod html;
  mod input;
 +pub mod interp;
++pub mod filter_memo;
  mod library;
  pub mod limits;
  pub mod loader;
@@ -390,7 +776,7 @@ index 5566a440..610350d7 100644
      pub fn render(&mut self) {
          let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
 diff --git a/web/src/lib.rs b/web/src/lib.rs
-index b2e5d037..ada2bf5e 100644
+index b2e5d037..f7ec16ce 100644
 --- a/web/src/lib.rs
 +++ b/web/src/lib.rs
 @@ -36,6 +36,40 @@ use ui::WebUiBackend;
@@ -444,7 +830,7 @@ index b2e5d037..ada2bf5e 100644
          let mut new_dimensions = None;
          let mut gamepad_button_events = Vec::new();
          let _ = self.with_instance_mut(|instance| {
-@@ -1222,7 +1259,19 @@ impl RuffleHandle {
+@@ -1222,7 +1259,21 @@ impl RuffleHandle {
  
              // Store the timestamp of the last tick.
              instance.timestamp = Some(timestamp);
@@ -461,10 +847,12 @@ index b2e5d037..ada2bf5e 100644
 +        let interp_on = get_cfg("on").and_then(|v| v.as_bool()).unwrap_or(false);
 +        let interp_max_fps = get_cfg("maxFps").and_then(|v| v.as_f64()).unwrap_or(60.0);
 +        let interp_auto = get_cfg("auto").and_then(|v| v.as_bool()).unwrap_or(true);
++        // Memo de cachés con filtros (filter_memo): encendida salvo `__ruffleInterp.memo = false`.
++        ruffle_core::filter_memo::set_enabled(get_cfg("memo").and_then(|v| v.as_bool()).unwrap_or(true));
  
          // Tick the Ruffle core.
          let _ = self.with_core_mut(|core| {
-@@ -1243,11 +1292,104 @@ impl RuffleHandle {
+@@ -1243,11 +1294,114 @@ impl RuffleHandle {
                  });
              }
  
@@ -558,6 +946,16 @@ index b2e5d037..ada2bf5e 100644
 +                if let Some(cfg) = &interp_cfg {
 +                    let n = ruffle_core::interp::take_interpolated_count();
 +                    let _ = js_sys::Reflect::set(cfg, &"objs".into(), &JsValue::from(n));
++                    let (hits, misses, bypass, entries, mpx) = ruffle_core::filter_memo::take_stats();
++                    let acc = |k: &str, v: f64| {
++                        let prev = js_sys::Reflect::get(cfg, &k.into()).ok().and_then(|x| x.as_f64()).unwrap_or(0.0);
++                        let _ = js_sys::Reflect::set(cfg, &k.into(), &JsValue::from(prev + v));
++                    };
++                    acc("memoHits", hits as f64);
++                    acc("memoMisses", misses as f64);
++                    acc("memoBypass", bypass as f64);
++                    let _ = js_sys::Reflect::set(cfg, &"memoEntries".into(), &JsValue::from(entries as f64));
++                    let _ = js_sys::Reflect::set(cfg, &"memoMpx".into(), &JsValue::from(mpx as f64));
 +                    let (changed, resets) = ruffle_core::interp::last_tick_stats();
 +                    let _ = js_sys::Reflect::set(cfg, &"changed".into(), &JsValue::from(changed));
 +                    let _ = js_sys::Reflect::set(cfg, &"resets".into(), &JsValue::from(resets));
