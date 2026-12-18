@@ -36,15 +36,36 @@ window.Nitidez = (() => {
 
   // --- 2. Filtro --------------------------------------------------------------------------------
   // Anime4K Restore CNN, de bloc97/Anime4K (MIT): una red pequeña que devuelve la definición a dibujo
-  // de línea agrandado o desenfocado. Aquí sobre todo afila los bitmaps 1x que Ruffle agranda 1.38x
-  // (fondos de la aldea y del combate, cartas, paneles); el vectorial y el texto casi no cambian.
-  // cantidad: cuánto de la corrección se aplica (1 = la de la red; desde 3 salen bordes claros en el texto).
-  // Normal usa la red S: a 2.5 se ve como la M a 2 y cuesta un tercio de GPU (a DPR 2, +1 ms por frame
-  // frente a +4.3 ms). Fuerte se queda con la M.
+  // de línea agrandado o desenfocado. Sirve para los bitmaps que el juego agranda (fondos, cartas, retratos,
+  // iconos); el texto y el vectorial ya salen nítidos de Ruffle y la red solo los estropea (engorda el contorno,
+  // adelgaza la letra y deja un halo claro alrededor).
+  // cantidad: cuánto de la corrección se aplica (1 = la de la red).
+  // mascara [desde, hasta]: la red se aplica donde el borde es blando y se apaga donde ya es nítido. Medida por
+  // píxel: el mayor escalón de luma entre vecinos de su 3x3 dividido por el rango de luma del 3x3 (cerca de 1 =
+  // borde de un píxel, vectorial; 0.4-0.7 = rampa de un bitmap agrandado). Por debajo de "desde", red entera;
+  // por encima de "hasta", nada.
+  // tope: el resultado no pasa del máximo 3x3 del original más ese margen (quita el halo claro; -1 = sin tope);
+  // oscuro: lo mismo hacia abajo (1 = sin límite: la red define las líneas oscureciéndolas, eso se deja).
+  // shader 'cas:<0..1>': AMD FidelityFX CAS (afilado adaptativo, MIT) en vez de una red; solo motor WebGL2.
+  // Comparación (mismo frame por cada filtro, recortes 1:1): informe ns4-filtro. Normal cuesta como antes (red S);
+  // Fuerte usa la M (+~1 ms de GPU por frame a DPR 2) y ya no deja franjas de color en el texto.
   const NIVELES = {
-    normal: { shader: '/anime4k/Anime4K_Restore_CNN_S.glsl', cantidad: 2.5 },
-    fuerte: { shader: '/anime4k/Anime4K_Restore_CNN_M.glsl', cantidad: 2.5 },
+    normal: { shader: '/anime4k/Anime4K_Restore_CNN_S.glsl', cantidad: 3, tope: 0, oscuro: 1, mascara: [0.6, 0.9] },
+    fuerte: { shader: '/anime4k/Anime4K_Restore_CNN_M.glsl', cantidad: 2.5, tope: 0, oscuro: 1, mascara: [0.6, 0.9] },
   };
+  const CAS = nitidez => `//!HOOK MAIN
+//!BIND HOOKED
+//!DESC CAS
+vec4 hook() {
+  vec3 a = HOOKED_texOff(vec2(-1.0, -1.0)).rgb, b = HOOKED_texOff(vec2(0.0, -1.0)).rgb, c = HOOKED_texOff(vec2(1.0, -1.0)).rgb;
+  vec3 d = HOOKED_texOff(vec2(-1.0, 0.0)).rgb; vec4 E = HOOKED_tex(HOOKED_pos); vec3 e = E.rgb; vec3 f = HOOKED_texOff(vec2(1.0, 0.0)).rgb;
+  vec3 g = HOOKED_texOff(vec2(-1.0, 1.0)).rgb, h = HOOKED_texOff(vec2(0.0, 1.0)).rgb, i = HOOKED_texOff(vec2(1.0, 1.0)).rgb;
+  vec3 mn = min(min(min(d, e), min(f, b)), h); mn += min(mn, min(min(a, c), min(g, i)));
+  vec3 mx = max(max(max(d, e), max(f, b)), h); mx += max(mx, max(max(a, c), max(g, i)));
+  vec3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, 1e-5), 0.0, 1.0));
+  vec3 w = amp * (-1.0 / mix(8.0, 5.0, ${Number(nitidez).toFixed(3)}));
+  return vec4(clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, E.a), E.a);
+}`;
 
   // Suavizado de bordes por posprocesado (FXAA 3.11, Timothy Lottes, dominio público): para cuando Ruffle dibuja
   // sin MSAA (WebGPU solo admite 1x o 4x, y 4x cuesta casi el doble de GPU). Va antes de la nitidez, sobre la
@@ -102,7 +123,9 @@ void main() {
 
   // --- 3. Motor WebGL2 ------------------------------------------------------------------------------
   let salida = null, gl = null, fuente = null, pasos = null, programaFinal = null, programaAA = null;
-  let modo = 'off', cantidad = 0, error = null, procesados = 0;
+  let modo = 'off', cantidad = 0, tope = -1, oscuro = -1, mascara = null, error = null, procesados = 0;
+  // [tope claro, tope oscuro, máscara desde, máscara hasta] para el paso final (WebGL2 y WebGPU)
+  const limites = () => [tope, oscuro >= 0 ? oscuro : tope, mascara ? mascara[0] : 0, mascara ? mascara[1] : 0];
   let suavizar = false; // true, false o 'webgpu' (solo si Ruffle dibuja con WebGPU)
   const conAA = () => suavizar === true || (suavizar === 'webgpu' && webgpu);
   const texturas = new Map(); // nombre -> {tex, fbo, w, h}
@@ -217,8 +240,26 @@ void main() { ns_color = hook(); }`);
     // Paso final: mezcla la imagen original con la filtrada (NS_AMOUNT) y la pinta en pantalla.
     programaFinal = compilar(`#version 300 es
 precision highp float;
-in vec2 v_pos; out vec4 ns_color; uniform sampler2D SRC, MAIN; uniform float NS_AMOUNT;
-void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, texture(MAIN, v_pos).rgb, NS_AMOUNT), 0.0, o.a), o.a); }`);
+in vec2 v_pos; out vec4 ns_color; uniform sampler2D SRC, MAIN; uniform float NS_AMOUNT; uniform vec4 NS_LIM;
+void main() {
+  vec4 o = texture(SRC, v_pos); float k = NS_AMOUNT; vec3 mn = o.rgb, mx = o.rgb;
+  if (NS_LIM.x >= 0.0 || NS_LIM.w > 0.0) {
+    vec2 px = 1.0 / vec2(textureSize(SRC, 0)); float l[9]; float lmn = 1.0, lmx = 0.0;
+    for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
+      vec3 c = texture(SRC, v_pos + vec2(x - 1, y - 1) * px).rgb; float q = dot(c, vec3(0.299, 0.587, 0.114));
+      l[y * 3 + x] = q; mn = min(mn, c); mx = max(mx, c); lmn = min(lmn, q); lmx = max(lmx, q);
+    }
+    if (NS_LIM.w > 0.0) {
+      float st = 0.0;
+      for (int y = 0; y < 3; y++) for (int x = 0; x < 2; x++) st = max(st, abs(l[y * 3 + x] - l[y * 3 + x + 1]));
+      for (int y = 0; y < 2; y++) for (int x = 0; x < 3; x++) st = max(st, abs(l[y * 3 + x] - l[y * 3 + x + 3]));
+      k *= 1.0 - smoothstep(NS_LIM.z, NS_LIM.w, st / max(lmx - lmn, 0.03));
+    }
+  }
+  vec3 r = mix(o.rgb, texture(MAIN, v_pos).rgb, k);
+  if (NS_LIM.x >= 0.0) r = clamp(r, mn - NS_LIM.y, mx + NS_LIM.x);
+  ns_color = vec4(clamp(r, 0.0, o.a), o.a);
+}`);
     programaAA = compilar(FXAA);
     salida.addEventListener('webglcontextlost', e => { e.preventDefault(); error = 'contexto WebGL perdido'; ocultar(); });
   }
@@ -227,7 +268,6 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
 
   function procesar(rc) {
     const w = rc.width, h = rc.height;
-    if (salida.width !== w || salida.height !== h) { salida.width = w; salida.height = h; }
     gl.bindTexture(gl.TEXTURE_2D, fuente);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, rc);
@@ -266,14 +306,18 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
       fuentesTex[paso.save] = dst.tex;
       tam[paso.save] = [pw, ph];
     }
+    // Una red Upscale (x2) deja MAIN más grande que el canvas de Ruffle: la salida toma ese tamaño.
+    const [ow, oh] = tam.MAIN;
+    if (salida.width !== ow || salida.height !== oh) { salida.width = ow; salida.height = oh; }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, w, h);
+    gl.viewport(0, 0, ow, oh);
     gl.useProgram(programaFinal);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, base);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fuentesTex.MAIN);
     gl.uniform1i(gl.getUniformLocation(programaFinal, 'SRC'), 0);
     gl.uniform1i(gl.getUniformLocation(programaFinal, 'MAIN'), 1);
     gl.uniform1f(gl.getUniformLocation(programaFinal, 'NS_AMOUNT'), pasos ? cantidad : 0);
+    gl.uniform4fv(gl.getUniformLocation(programaFinal, 'NS_LIM'), pasos ? limites() : [-1, 0, 0, 0]);
     gl.uniform1f(gl.getUniformLocation(programaFinal, 'NS_FLIP'), 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     procesados++;
@@ -357,11 +401,27 @@ fn Lo(p: vec2<f32>) -> f32 { return dot(textureSampleLevel(SRC, SMP, p, 0.0).rgb
 }`;
   const FINAL_WGSL = WVS + `@group(0) @binding(0) var SRC: texture_2d<f32>;
 @group(0) @binding(1) var RED: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> AMT: vec4<f32>;
+@group(0) @binding(2) var<uniform> AMT: array<vec4<f32>, 2>;
 @fragment fn fs(@builtin(position) fp: vec4<f32>) -> @location(0) vec4<f32> {
-  let p = vec2<i32>(fp.xy);
+  let p = vec2<i32>(fp.xy); let LIM = AMT[1];
   let o = textureLoad(SRC, p, 0); let m = textureLoad(RED, p, 0);
-  return vec4<f32>(clamp(mix(o.rgb, m.rgb, AMT.x), vec3<f32>(0.0), vec3<f32>(o.a)), o.a);
+  var k = AMT[0].x; var mn = o.rgb; var mx = o.rgb;
+  if (LIM.x >= 0.0 || LIM.w > 0.0) {
+    let lim = vec2<i32>(textureDimensions(SRC)) - vec2<i32>(1); var l: array<f32, 9>; var lmn = 1.0; var lmx = 0.0;
+    for (var y = 0; y < 3; y++) { for (var x = 0; x < 3; x++) {
+      let c = textureLoad(SRC, clamp(p + vec2<i32>(x - 1, y - 1), vec2<i32>(0), lim), 0).rgb; let q = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+      l[y * 3 + x] = q; mn = min(mn, c); mx = max(mx, c); lmn = min(lmn, q); lmx = max(lmx, q);
+    } }
+    if (LIM.w > 0.0) {
+      var st = 0.0;
+      for (var y = 0; y < 3; y++) { for (var x = 0; x < 2; x++) { st = max(st, abs(l[y * 3 + x] - l[y * 3 + x + 1])); } }
+      for (var y = 0; y < 2; y++) { for (var x = 0; x < 3; x++) { st = max(st, abs(l[y * 3 + x] - l[y * 3 + x + 3])); } }
+      k *= 1.0 - smoothstep(LIM.z, LIM.w, st / max(lmx - lmn, 0.03));
+    }
+  }
+  var r = mix(o.rgb, m.rgb, k);
+  if (LIM.x >= 0.0) { r = clamp(r, mn - LIM.y, mx + LIM.x); }
+  return vec4<f32>(clamp(r, vec3<f32>(0.0), vec3<f32>(o.a)), o.a);
 }`;
 
   // Traduce un paso de Anime4K (GLSL de mpv) a WGSL. Solo cubre lo que usan las redes Restore CNN: macros
@@ -396,13 +456,14 @@ fn T_${n}(p: vec2<i32>) -> vec4<f32> { return textureLoad(X_${n}, clamp(p, vec2<
     if (!gp) {
       gp = { listo: false, redes: new Map(), pend: new Set(), tex: new Map() };
       gp.smp = gdev.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-      gp.unif = gdev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      gp.unif = gdev.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       gp.pend.add('base');
       Promise.all([pipelineGpu(FXAA_WGSL, 'rgba16float'), pipelineGpu(FINAL_WGSL, gfmt)])
         .then(([f, z]) => { gp.fxaa = f; gp.final = z; gp.pend.delete('base'); })
         .catch(e => { gfallo = 'WebGPU: ' + (e && e.message || e); console.error('[nitidez]', e); });
     }
     const shader = pasos && NIVELES[modo] && NIVELES[modo].shader;
+    if (shader && /^cas:|Upscale/.test(shader)) return null;
     if (shader && !gp.redes.has(shader) && !gp.pend.has(shader) && textosRed.has(shader)) {
       gp.pend.add(shader);
       const bloques = bloquesDeHook(textosRed.get(shader)).map(wgslDeBloque);
@@ -449,7 +510,7 @@ fn T_${n}(p: vec2<i32>) -> vec4<f32> { return textureLoad(X_${n}, clamp(p, vec2<
       pasadaGpu(enc, p.pipe, p.binds.map(n => fuentes[n].createView()), d.createView());
       fuentes[p.save] = d;
     }
-    gdev.queue.writeBuffer(gp.unif, 0, new Float32Array([red.length ? cantidad : 0, 0, 0, 0]));
+    gdev.queue.writeBuffer(gp.unif, 0, new Float32Array([red.length ? cantidad : 0, 0, 0, 0, ...(red.length ? limites() : [-1, 0, 0, 0])]));
     pasadaGpu(enc, gp.final, [base.createView(), fuentes.MAIN.createView(), { buffer: gp.unif }], cur.createView());
     gdev.queue.submit([enc.finish()]);
     gdev.popErrorScope().then(e => { if (e && !gfallo) { gfallo = 'WebGPU: ' + e.message; console.error('[nitidez]', e.message); } });
@@ -491,14 +552,18 @@ fn T_${n}(p: vec2<i32>) -> vec4<f32> { return textureLoad(X_${n}, clamp(p, vec2<
       try { if (!gl) iniciarGl(); } catch (e) { error = String(e && e.message || e); console.error('[nitidez]', e); ocultar(); }
       return;
     }
-    const { shader, cantidad: c } = NIVELES[modo];
-    cantidad = c;
+    const { shader, cantidad: c, tope: t, oscuro: os, mascara: m } = NIVELES[modo];
+    cantidad = c; tope = t ?? -1; oscuro = os ?? -1; mascara = m || null;
     try {
       if (!gl) iniciarGl();
       if (!redes.has(shader)) {
-        const r = await fetch(shader);
-        if (!r.ok) throw new Error(`No se pudo leer ${shader} (${r.status}); corre sh setup.sh`);
-        const texto = await r.text();
+        let texto;
+        if (shader.startsWith('cas:')) texto = CAS(shader.slice(4));
+        else {
+          const r = await fetch(shader);
+          if (!r.ok) throw new Error(`No se pudo leer ${shader} (${r.status}); corre sh setup.sh`);
+          texto = await r.text();
+        }
         textosRed.set(shader, texto);
         redes.set(shader, pasosDeHook(texto));
       }
@@ -516,11 +581,13 @@ fn T_${n}(p: vec2<i32>) -> vec4<f32> { return textureLoad(X_${n}, clamp(p, vec2<
 
   return {
     poner,
+    // Para probar otros filtros desde la consola: Nitidez.definir('prueba', { shader, cantidad, tope }); Nitidez.poner('prueba').
+    definir(nombre, nivel) { NIVELES[nombre] = nivel; },
     suavizado,
     get motor() { return motor; },
     set motor(v) { motor = v === 'gl' ? 'gl' : 'gpu'; },
     get frames() { return frames; },
     get webgpu() { return webgpu; },
-    get estado() { return { modo, cantidad, suavizar, error, procesados, frames, pasos: pasos && pasos.length, motor: motor === 'gpu' && gp && !gfallo && gctx ? (gp.pend.size ? 'gpu (compilando)' : 'gpu') : 'gl', gfallo }; },
+    get estado() { return { modo, cantidad, tope, oscuro, mascara, suavizar, error, procesados, frames, pasos: pasos && pasos.length, motor: motor === 'gpu' && gp && !gfallo && gctx ? (gp.pend.size ? 'gpu (compilando)' : 'gpu') : 'gl', gfallo }; },
   };
 })();
