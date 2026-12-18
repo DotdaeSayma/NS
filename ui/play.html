@@ -79,7 +79,7 @@
     let r = q.get('ruffle');
     try { r = r || localStorage.getItem('ns-ruffle'); } catch (e) {}
     if (/^[a-z0-9]+$/.test(r || '') && r !== 'oficial') window.__nsRuffle = '/ruffle-' + r + '/';
-    if (r === 'interp') window.__ruffleInterp = { on: q.get('interp') !== '0', maxFps: Number(q.get('interpfps')) || 60 };
+    if (r === 'interp') window.__ruffleInterp = { on: q.get('interp') !== '0', maxFps: Number(q.get('interpfps')) || 60, auto: q.get('interpauto') !== '0' };
   }
   window.RufflePlayer = window.RufflePlayer || {};
   window.RufflePlayer.config = {

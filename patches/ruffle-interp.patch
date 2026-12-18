@@ -375,22 +375,51 @@ index 5566a440..610350d7 100644
      pub fn render(&mut self) {
          let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
 diff --git a/web/src/lib.rs b/web/src/lib.rs
-index b2e5d037..184db73a 100644
+index b2e5d037..44d1adc0 100644
 --- a/web/src/lib.rs
 +++ b/web/src/lib.rs
-@@ -36,6 +36,11 @@ use ui::WebUiBackend;
+@@ -36,6 +36,40 @@ use ui::WebUiBackend;
  use url::Url;
  use wasm_bindgen::convert::FromWasmAbi;
  use wasm_bindgen::prelude::*;
 +
++/// Ritmo del dibujo con interpolación: dibuja 1 de cada `every` rAF. `every` parte del tope `maxFps` y, en
++/// modo automático, sube uno si en dos ventanas seguidas de ~1 s más de la mitad de los dibujos llegaron
++/// tarde (perdieron al menos un refresco), y vuelve a probar bajar tras `backoff` ms sin retrasos
++/// (2, 4, 8… hasta 16 s). Un tirón suelto (una carga) no cuenta. Mejor 30 parejos que 38 a saltos.
++struct InterpPace {
++    refresh: f64,
++    since_render: u32,
++    adapt_every: u32,
++    last_render: f64,
++    win_ms: f64,
++    win_n: u32,
++    win_late: u32,
++    bad_windows: u32,
++    ok_ms: f64,
++    backoff_ms: f64,
++}
++
 +thread_local! {
-+    /// (intervalo medio de requestAnimationFrame en ms, rAF desde el último dibujo)
-+    static INTERP_PACE: RefCell<(f64, u32)> = const { RefCell::new((16.67, 0)) };
++    static INTERP_PACE: RefCell<InterpPace> = const {
++        RefCell::new(InterpPace {
++            refresh: 16.67,
++            since_render: 0,
++            adapt_every: 1,
++            last_render: 0.0,
++            win_ms: 0.0,
++            win_n: 0,
++            win_late: 0,
++            bad_windows: 0,
++            ok_ms: 0.0,
++            backoff_ms: 2000.0,
++        })
++    };
 +}
  use web_sys::{
      AddEventListenerOptions, ClipboardEvent, Element, ErrorEvent, EventTarget, FocusEvent,
      Gamepad as WebGamepad, GamepadButton as WebGamepadButton, HtmlCanvasElement, HtmlElement,
-@@ -1121,6 +1126,9 @@ impl RuffleHandle {
+@@ -1121,6 +1155,9 @@ impl RuffleHandle {
  
      fn tick(self, timestamp: f64) {
          let mut dt = 0.0;
@@ -400,7 +429,7 @@ index b2e5d037..184db73a 100644
          let mut new_dimensions = None;
          let mut gamepad_button_events = Vec::new();
          let _ = self.with_instance_mut(|instance| {
-@@ -1222,7 +1230,18 @@ impl RuffleHandle {
+@@ -1222,7 +1259,19 @@ impl RuffleHandle {
  
              // Store the timestamp of the last tick.
              instance.timestamp = Some(timestamp);
@@ -416,10 +445,11 @@ index b2e5d037..184db73a 100644
 +        };
 +        let interp_on = get_cfg("on").and_then(|v| v.as_bool()).unwrap_or(false);
 +        let interp_max_fps = get_cfg("maxFps").and_then(|v| v.as_f64()).unwrap_or(60.0);
++        let interp_auto = get_cfg("auto").and_then(|v| v.as_bool()).unwrap_or(true);
  
          // Tick the Ruffle core.
          let _ = self.with_core_mut(|core| {
-@@ -1243,11 +1262,44 @@ impl RuffleHandle {
+@@ -1243,11 +1292,101 @@ impl RuffleHandle {
                  });
              }
  
@@ -432,23 +462,80 @@ index b2e5d037..184db73a 100644
 +            if interp_on {
 +                let alpha = core.frame_phase() as f32;
 +                ruffle_core::interp::set_alpha(alpha);
-+                let due = INTERP_PACE.with(|p| {
++                let (due, every) = INTERP_PACE.with(|p| {
 +                    let mut p = p.borrow_mut();
++                    // Periodo de la pantalla: el rAF más corto visto (sube despacio si cambia de pantalla).
 +                    if dt > 2.0 && dt < 100.0 {
-+                        p.0 = p.0 * 0.9 + dt * 0.1;
++                        p.refresh = if dt < p.refresh {
++                            dt
++                        } else {
++                            p.refresh + (dt - p.refresh) * 0.002
++                        };
 +                    }
-+                    p.1 += 1;
-+                    let every = if interp_max_fps > 0.0 {
-+                        ((1000.0 / interp_max_fps) / p.0).round().max(1.0) as u32
++                    p.since_render += 1;
++                    let base_every = if interp_max_fps > 0.0 {
++                        ((1000.0 / interp_max_fps) / p.refresh).round().max(1.0) as u32
 +                    } else {
 +                        1
 +                    };
-+                    p.1 >= every
++                    let every = if interp_auto {
++                        p.adapt_every.max(base_every)
++                    } else {
++                        base_every
++                    };
++                    (p.since_render >= every, every)
 +                });
 +                render = new_dimensions.is_some()
 +                    || (due && (core.needs_render() || ruffle_core::interp::moved_last_frame()));
-+                if render {
-+                    INTERP_PACE.with(|p| p.borrow_mut().1 = 0);
++                if render && interp_auto {
++                    INTERP_PACE.with(|p| {
++                        let mut p = p.borrow_mut();
++                        p.since_render = 0;
++                        let interval = timestamp - p.last_render;
++                        p.last_render = timestamp;
++                        if interval <= 0.0 || interval > 250.0 {
++                            return;
++                        }
++                        let expected = f64::from(every) * p.refresh;
++                        p.win_ms += interval;
++                        p.win_n += 1;
++                        if interval > expected + p.refresh * 0.5 {
++                            p.win_late += 1;
++                        }
++                        if p.win_ms >= 1000.0 {
++                            let late = f64::from(p.win_late) / f64::from(p.win_n);
++                            if late > 0.5 {
++                                p.bad_windows += 1;
++                                p.ok_ms = 0.0;
++                                if p.bad_windows >= 2 && every < 4 {
++                                    p.adapt_every = every + 1;
++                                    p.bad_windows = 0;
++                                    p.backoff_ms = (p.backoff_ms * 2.0).min(16000.0);
++                                }
++                            } else {
++                                p.bad_windows = 0;
++                                if late < 0.1 {
++                                    p.ok_ms += p.win_ms;
++                                }
++                                if p.adapt_every > 1 && p.ok_ms >= p.backoff_ms {
++                                    p.adapt_every -= 1;
++                                    p.ok_ms = 0.0;
++                                }
++                            }
++                            p.win_ms = 0.0;
++                            p.win_n = 0;
++                            p.win_late = 0;
++                        }
++                    });
++                } else if render {
++                    INTERP_PACE.with(|p| {
++                        let mut p = p.borrow_mut();
++                        p.since_render = 0;
++                        p.last_render = timestamp;
++                    });
++                }
++                if let Some(cfg) = &interp_cfg {
++                    let _ = js_sys::Reflect::set(cfg, &"every".into(), &JsValue::from(every));
 +                }
 +            }
 +            if render {
