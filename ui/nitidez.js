@@ -12,10 +12,11 @@ window.Nitidez = (() => {
   // --- 1. Saber cuándo dibujó Ruffle -------------------------------------------------------------
   // Con WebGL, Ruffle dibuja con drawArrays/clear...; con WebGPU pide cada frame getCurrentTexture().
   const contextos = new WeakMap(); // canvas -> contexto WebGL o WebGPU que creó la página
+  let webgpu = false; // Ruffle abrió un canvas WebGPU (play.html ajusta el selector de Bordes)
   const getContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (tipo, ...resto) {
     const ctx = getContext.call(this, tipo, ...resto);
-    if (ctx && this !== salida && tipo === 'webgpu' && !contextos.has(this)) contextos.set(this, ctx);
+    if (ctx && this !== salida && tipo === 'webgpu' && !contextos.has(this)) { contextos.set(this, ctx); webgpu = true; }
     if (ctx && this !== salida && /^webgl2?$/.test(tipo) && !contextos.has(this)) {
       contextos.set(this, ctx);
       for (const fn of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements', 'clear', 'blitFramebuffer']) {
@@ -242,6 +243,7 @@ void main() { vec4 o = texture(SRC, v_pos); ns_color = vec4(clamp(mix(o.rgb, tex
   return {
     poner,
     get frames() { return frames; },
+    get webgpu() { return webgpu; },
     get estado() { return { modo, cantidad, error, procesados, frames, pasos: pasos && pasos.length }; },
   };
 })();

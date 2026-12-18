@@ -173,8 +173,15 @@
   fpsOut.hidden = !verFps.checked;
   verFps.onchange = () => { guardar('ns-fps', verFps.checked ? '1' : '0'); fpsOut.hidden = !verFps.checked; player.focus(); };
   const muestras = [];
-  let framesAntes = 0, desde = 0, bordesBajados = false;
+  let framesAntes = 0, desde = 0, bordesBajados = false, bordesWebgpu = false;
   setInterval(() => {
+    // WebGPU solo tiene MSAA 1x o 4x: Ruffle dibuja "Medios (2x)" a 1x. El selector lo dice tal cual y, si no
+    // está elegida, esconde la opción "low", que con WebGPU ya no baja el antialias.
+    if (Nitidez.webgpu && !bordesWebgpu) {
+      bordesWebgpu = true;
+      bordes.options[1].textContent = 'Sin suavizar';
+      if (bordes.value !== 'low') bordes.options[2].hidden = true;
+    }
     const n = Nitidez.frames - framesAntes;
     framesAntes += n;
     const meta = player.ruffle().metadata;
@@ -197,7 +204,8 @@
       nitidez.value = nitidez.value === 'fuerte' ? 'normal' : 'off';
       Nitidez.poner(nitidez.value);
       avisar(`Iba a ${media} fps: bajé la nitidez a ${nitidez.selectedOptions[0].textContent} por ahora. Elegirla a mano la fija.`);
-    } else if (leer('ns-calidad-fija') !== '1' && !bordesBajados && bordes.selectedIndex < bordes.options.length - 1) {
+    } else if (leer('ns-calidad-fija') !== '1' && !bordesBajados && bordes.selectedIndex < bordes.options.length - 1
+      && !bordes.options[bordes.selectedIndex + 1].hidden) {
       bordesBajados = true;
       bordes.selectedIndex++;
       guardar('ns-calidad', bordes.value);
