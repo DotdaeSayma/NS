@@ -539,18 +539,29 @@ def run_generate(args, root, local=False, min_area=None):
                 found = (code, start, end)
         code, start, end = found
         t0 = time.time()
-        rgba = decode_bitmap(body, code, start, end, jpeg_tables)
-        height, width = rgba.shape[:2]
+        width, height = entry['ancho'], entry['alto']
         factor = factor_for(entry)
         new_w, new_h = max(1, round(width * factor)), max(1, round(height * factor))
-        scaled, has_alpha = scale_bitmap(rgba, new_w, new_h)
-        jpeg, alpha = encode(scaled, has_alpha)
         name = f'{entry["original"][:16]}-{new_w}x{new_h}'
-        with open(os.path.join(OUT_DIR, name + '.jpg'), 'wb') as handle:
-            handle.write(jpeg)
-        if alpha is not None:
-            with open(os.path.join(OUT_DIR, name + '.alfa'), 'wb') as handle:
-                handle.write(alpha)
+        jpg_path, alpha_path = os.path.join(OUT_DIR, name + '.jpg'), os.path.join(OUT_DIR, name + '.alfa')
+        if os.path.exists(jpg_path):
+            # El mismo bitmap al mismo tamano ya esta escalado (otro SWF u otro id): se reutiliza tal cual.
+            with open(jpg_path, 'rb') as handle:
+                jpeg = handle.read()
+            alpha = None
+            if os.path.exists(alpha_path):
+                with open(alpha_path, 'rb') as handle:
+                    alpha = handle.read()
+        else:
+            rgba = decode_bitmap(body, code, start, end, jpeg_tables)
+            assert rgba.shape[:2] == (height, width)
+            scaled, has_alpha = scale_bitmap(rgba, new_w, new_h)
+            jpeg, alpha = encode(scaled, has_alpha)
+            with open(jpg_path, 'wb') as handle:
+                handle.write(jpeg)
+            if alpha is not None:
+                with open(alpha_path, 'wb') as handle:
+                    handle.write(alpha)
         new_code, data = new_tag_data(entry['id'], jpeg, alpha)
         entries[key] = {
             'swf': entry['swf'], 'bitmap': entry['id'], 'original': entry['original'],
