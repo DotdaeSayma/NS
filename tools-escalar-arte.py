@@ -52,7 +52,7 @@ spec.loader.exec_module(A)
 DEFAULT_ROOT = 'upstream/web'
 SWF_DIR = 'cdn/swf/latest/swf'
 # Dos juegos de bitmaps escalados: los del repo (escenas de siempre, en patches/) y los locales
-# (misiones de combate: ~40 MB de JPEG, se generan en cada copia con `generar --local combate`).
+# (fondos de combate: 338 bitmaps, ~53 MB de JPEG, se generan en cada copia con `generar --local combate`).
 DIRS = {'repo': os.path.join(HERE, 'patches', 'arte-escalado'), 'local': os.path.join(HERE, 'vendor', 'arte-escalado')}
 OUT_DIR = DIRS['repo']
 MANIFEST = os.path.join(OUT_DIR, 'escalado.json')
@@ -81,7 +81,7 @@ _PANELES = [f'{SWF_DIR}/panels/{n}.swf' for n in ('Panel_New_Daily_Login', 'achi
 ESCENAS = {
     'aldea': ['ninja_saga.swf', f'{SWF_DIR}/maps/map_1.swf'] + _LIB + _PANELES,
     'tienda': [f'{SWF_DIR}/panels/shop_new.swf'],
-    # Fondos de combate: cada mision trae el suyo (128 de 960x550). Van al juego local.
+    # Fondos de combate: cada mision trae los suyos (128 de 960x550 y capas grandes). Van al juego local.
     'combate': [f'{SWF_DIR}/mission/*.swf'],
 }
 
@@ -130,6 +130,7 @@ EXCLUIDOS = {
     (f'{SWF_DIR}/panels/reward_alert.swf', 4): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
     ('ninja_saga.swf', 724): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
     (f'{SWF_DIR}/panels/shop_new.swf', 24): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
+    (f'{SWF_DIR}/mission/mission_282.swf', 20): 'luces desenfocadas (bokeh): el modelo las enfoca',
 }
 
 

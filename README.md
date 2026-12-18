@@ -140,7 +140,7 @@ corre `vendor/py/bin/python tools-escalar-arte.py generar <escena>`. Lo que sale
 papel, metal cepillado, vetas de madera, humo de tinta, patrones casi transparentes, textos que el
 modelo inventa) está en `EXCLUIDOS`, con el motivo.
 
-Los fondos de combate de las misiones (339 bitmaps grandes, ~110 MB de JPEG) no van en el repo: se
+Los fondos de combate de las misiones (338 bitmaps grandes, ~53 MB de JPEG) no van en el repo: se
 generan en cada copia con `NS_ESCALAR_ARTE=1 sh setup.sh` (instala lo de arriba en `vendor/` y deja
 los JPEG en `vendor/arte-escalado/`; si se corta, la siguiente corrida sigue donde quedó). `aplicar`
 y `validar` usan los dos juegos.

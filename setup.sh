@@ -42,7 +42,7 @@ python3 tools-calidad-arte.py aplicar
 # Farolitos de la aldea: 22 capas `add` (22 pasadas de GPU a pantalla completa) -> multiplicador de color.
 python3 tools-fusion-mapa.py aplicar
 # Bitmaps del arte escalados con Real-ESRGAN anime6B (JPEG ya generados en patches/arte-escalado).
-# Los fondos de combate (~110 MB) se generan en cada copia: NS_ESCALAR_ARTE=1 sh setup.sh baja torch y los
+# Los fondos de combate (~53 MB) se generan en cada copia: NS_ESCALAR_ARTE=1 sh setup.sh baja torch y los
 # pesos oficiales a vendor/ y los escala (unos 8 min en un Mac con GPU; se puede cortar y seguir despues).
 if [ "${NS_ESCALAR_ARTE:-0}" = 1 ]; then
   [ -x vendor/py/bin/python ] || { uv venv vendor/py && VIRTUAL_ENV=vendor/py uv pip install pillow numpy torch; }
