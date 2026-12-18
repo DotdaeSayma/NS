@@ -120,3 +120,27 @@ si ya está aplicado. Para deshacer un SWF, copia su `.original` encima.
 2682×1788 para un cuadro de ~50 px). Ruffle no usa mipmaps, así que se veían como puntos sueltos
 (por ejemplo, S35 Magnetic Cut). Las versiones reducidas están en `patches/arte/` con su
 `iconos.json`; las genera `python3 tools-calidad-arte.py generar-iconos`, que necesita ffmpeg.
+
+**Bitmaps escalados.** En Retina el escenario se dibuja a ~2.5 px de pantalla por px de escenario y
+muchos bitmaps (edificios del mapa, retratos, cartas, fondos) traen 1 texel o menos por px: salen
+borrosos y con los bloques del JPEG. `tools-escalar-arte.py` los cambia por versiones escaladas con
+Real-ESRGAN anime6B (pesos oficiales) a 2.5 texels por px y divide la matriz de sus rellenos por el
+mismo factor, así que ocupan exactamente lo mismo.
+
+```
+python3 tools-escalar-arte.py censo [escena|archivo.swf ...]   # bitmaps por escena, tamaño y densidad
+python3 tools-escalar-arte.py aplicar                          # los cambia (lo llama setup.sh)
+python3 tools-escalar-arte.py validar                          # relee y compara el tamaño en pantalla
+```
+
+Los JPEG escalados (y su alfa) están en `patches/arte-escalado/` con `escalado.json`. Para
+regenerarlos: `uv venv vendor/py && VIRTUAL_ENV=vendor/py uv pip install pillow numpy torch`, baja
+`RealESRGAN_x4plus_anime_6B.pth` (release v0.2.2.4 de xinntao/Real-ESRGAN) a `vendor/modelos/` y
+corre `vendor/py/bin/python tools-escalar-arte.py generar <escena>`. Lo que sale peor (grano de
+papel, metal cepillado, vetas de madera, humo de tinta, patrones casi transparentes, textos que el
+modelo inventa) está en `EXCLUIDOS`, con el motivo.
+
+Los fondos de combate de las misiones (338 bitmaps grandes, ~53 MB de JPEG) no van en el repo: se
+generan en cada copia con `NS_ESCALAR_ARTE=1 sh setup.sh` (instala lo de arriba en `vendor/` y deja
+los JPEG en `vendor/arte-escalado/`; si se corta, la siguiente corrida sigue donde quedó). `aplicar`
+y `validar` usan los dos juegos.
