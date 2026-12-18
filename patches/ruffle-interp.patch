@@ -106,10 +106,10 @@ index efde9c2d..7ea079db 100644
                      child.set_place_frame(self.current_frame());
 diff --git a/core/src/interp.rs b/core/src/interp.rs
 new file mode 100644
-index 00000000..1c6e9154
+index 00000000..e09c926e
 --- /dev/null
 +++ b/core/src/interp.rs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,233 @@
 +//! Interpolación de transformaciones entre ticks (prototipo ns3-interp).
 +//!
 +//! La lógica sigue corriendo a la tasa del SWF (p. ej. 24 ticks/s). Cada objeto guarda su matriz y
@@ -134,6 +134,11 @@ index 00000000..1c6e9154
 +static ALPHA_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
 +static MOVED: AtomicBool = AtomicBool::new(false);
 +static INTERPOLATED: AtomicU32 = AtomicU32::new(0);
++// Para medir: valores que cambiaron en el último tick y valores que se dejaron sin interpolar (reset).
++static CHANGED: AtomicU32 = AtomicU32::new(0);
++static RESETS: AtomicU32 = AtomicU32::new(0);
++static LAST_CHANGED: AtomicU32 = AtomicU32::new(0);
++static LAST_RESETS: AtomicU32 = AtomicU32::new(0);
 +
 +/// Un salto mayor que esto (en twips, coordenadas locales) se toma como teletransporte: no se interpola.
 +const TELEPORT_TWIPS: i32 = 300 * 20;
@@ -145,6 +150,8 @@ index 00000000..1c6e9154
 +    ENABLED.load(Relaxed)
 +}
 +pub fn begin_frame() {
++    LAST_CHANGED.store(CHANGED.swap(0, Relaxed), Relaxed);
++    LAST_RESETS.store(RESETS.swap(0, Relaxed), Relaxed);
 +    TICK.fetch_add(1, Relaxed);
 +    MOVED.store(false, Relaxed);
 +    IN_FRAME.store(true, Relaxed);
@@ -161,6 +168,10 @@ index 00000000..1c6e9154
 +/// ¿Algún objeto cambió de transformación en el último tick? (si no, no hace falta redibujar entre ticks)
 +pub fn moved_last_frame() -> bool {
 +    MOVED.load(Relaxed)
++}
++/// (valores que cambiaron, valores sin interpolar por reset) en el último tick completo.
++pub fn last_tick_stats() -> (u32, u32) {
++    (LAST_CHANGED.load(Relaxed), LAST_RESETS.load(Relaxed))
 +}
 +/// Objetos interpolados en el último dibujo (para medir).
 +pub fn take_interpolated_count() -> u32 {
@@ -203,6 +214,9 @@ index 00000000..1c6e9154
 +
 +    /// Olvida el estado previo: en lo que queda de este tick el objeto se dibuja donde está.
 +    pub fn reset(&self) {
++        if self.valid.get() {
++            RESETS.fetch_add(1, Relaxed);
++        }
 +        self.tick.set(TICK.load(Relaxed));
 +        self.valid.set(false);
 +    }
@@ -221,6 +235,7 @@ index 00000000..1c6e9154
 +                self.tick.set(tick);
 +                self.valid.set(true);
 +                MOVED.store(true, Relaxed);
++                CHANGED.fetch_add(1, Relaxed);
 +            }
 +        } else {
 +            // Fuera de un frame (ratón, timers): se ve al instante.
@@ -375,7 +390,7 @@ index 5566a440..610350d7 100644
      pub fn render(&mut self) {
          let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
 diff --git a/web/src/lib.rs b/web/src/lib.rs
-index b2e5d037..44d1adc0 100644
+index b2e5d037..ada2bf5e 100644
 --- a/web/src/lib.rs
 +++ b/web/src/lib.rs
 @@ -36,6 +36,40 @@ use ui::WebUiBackend;
@@ -449,7 +464,7 @@ index b2e5d037..44d1adc0 100644
  
          // Tick the Ruffle core.
          let _ = self.with_core_mut(|core| {
-@@ -1243,11 +1292,101 @@ impl RuffleHandle {
+@@ -1243,11 +1292,104 @@ impl RuffleHandle {
                  });
              }
  
@@ -543,6 +558,9 @@ index b2e5d037..44d1adc0 100644
 +                if let Some(cfg) = &interp_cfg {
 +                    let n = ruffle_core::interp::take_interpolated_count();
 +                    let _ = js_sys::Reflect::set(cfg, &"objs".into(), &JsValue::from(n));
++                    let (changed, resets) = ruffle_core::interp::last_tick_stats();
++                    let _ = js_sys::Reflect::set(cfg, &"changed".into(), &JsValue::from(changed));
++                    let _ = js_sys::Reflect::set(cfg, &"resets".into(), &JsValue::from(resets));
 +                    let _ = js_sys::Reflect::set(
 +                        cfg,
 +                        &"alpha".into(),
