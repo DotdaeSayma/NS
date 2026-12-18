@@ -80,14 +80,13 @@
     salign: 'T',
     forceAlign: true,
     quality: calidad,
-    // WebGPU por defecto: en la aldea a DPR 2 con Bordes Suaves (4x en ambos) bajó GPU 33.7 → 27.8 ms/frame y
-    // JS 9.6 → 5.3 ms/frame frente a wgpu sobre WebGL2. WebGPU solo admite MSAA 1x o 4x: con Bordes Medios (2x)
-    // Ruffle dibuja a 1x. Si el navegador no tiene WebGPU o falla, Ruffle cae solo a wgpu-webgl.
-    // Para comparar: ?renderer=wgpu-webgl (o localStorage 'ns-renderer').
+    // wgpu sobre WebGL2 por defecto. WebGPU gasta menos (aldea a DPR 2, 4x en ambos: GPU 33.7 → 27.8 ms/frame,
+    // JS 9.6 → 5.3) pero solo admite MSAA 1x o 4x: con Bordes Medios (2x) dibuja sin suavizar y la nitidez
+    // afila los dientes, que se ve mucho peor. Para probarlo: ?renderer=webgpu (o localStorage 'ns-renderer').
     preferredRenderer: (() => {
       let r = new URLSearchParams(location.search).get('renderer');
       try { r = r || localStorage.getItem('ns-renderer'); } catch (e) {}
-      return ['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r) ? r : 'webgpu';
+      return ['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r) ? r : 'wgpu-webgl';
     })(),
     // Las fuentes de dispositivo (Verdana, Tahoma, Arial) las dibuja el navegador en vez del sustituto de Ruffle.
     deviceFontRenderer: 'canvas',
