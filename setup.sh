@@ -39,4 +39,6 @@ python3 tools-traducir.py aplicar
 python3 tools-skill-data.py
 # Suaviza los bitmaps del arte (idempotente; tambien sirve en una copia ya instalada).
 python3 tools-calidad-arte.py aplicar
+# Farolitos de la aldea: 22 capas `add` (22 pasadas de GPU a pantalla completa) -> multiplicador de color.
+python3 tools-fusion-mapa.py aplicar
 echo "Listo. Arranca con: node ns.mjs"
