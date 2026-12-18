@@ -1,0 +1,90 @@
+[
+ {
+  "swf": "cdn/swf/latest/swf/library/icons/skill_icon_831-840.swf",
+  "bitmap": 79,
+  "original": "8e1f4f93fea201c85aea9018a184aeb4e53a1a823c9ee5d5d135c4bc5c286b48",
+  "png": "8e1f4f93fea201c8.png",
+  "ancho_original": 600,
+  "alto_original": 246,
+  "ancho": 23,
+  "alto": 9,
+  "densidad_original": 78.3
+ },
+ {
+  "swf": "cdn/swf/latest/swf/library/icons/skill_icon_851-860.swf",
+  "bitmap": 102,
+  "original": "07d5ee3f4d6b0b3ebb5fc68685381438e2ade374b7066cf247599a83af622045",
+  "png": "07d5ee3f4d6b0b3e.png",
+  "ancho_original": 529,
+  "alto_original": 400,
+  "ancho": 143,
+  "alto": 108,
+  "densidad_original": 11.1
+ },
+ {
+  "swf": "cdn/swf/latest/swf/library/icons/skill_icon_891-900.swf",
+  "bitmap": 5,
+  "original": "70519c74d84c2fa9b4cfde898311eaf91c8f24f7b2c24aba4b6e4b8fe9be234c",
+  "png": "70519c74d84c2fa9.png",
+  "ancho_original": 2682,
+  "alto_original": 1788,
+  "ancho": 411,
+  "alto": 274,
+  "densidad_original": 19.6
+ },
+ {
+  "swf": "cdn/swf/latest/swf/library/icons/skill_icon_891-900.swf",
+  "bitmap": 51,
+  "original": "e518574116475d66b74cdba9c9ab94265681789c014d8b13ca49b93773432501",
+  "png": "e518574116475d66.png",
+  "ancho_original": 2560,
+  "alto_original": 1440,
+  "ancho": 263,
+  "alto": 148,
+  "densidad_original": 29.2
+ },
+ {
+  "swf": "cdn/swf/latest/swf/library/icons/skill_icon_911-920.swf",
+  "bitmap": 13,
+  "original": "70519c74d84c2fa9b4cfde898311eaf91c8f24f7b2c24aba4b6e4b8fe9be234c",
+  "png": "70519c74d84c2fa9.png",
+  "ancho_original": 2682,
+  "alto_original": 1788,
+  "ancho": 411,
+  "alto": 274,
+  "densidad_original": 19.6
+ },
+ {
+  "swf": "cdn/swf/latest/swf/library/icons/skill_icon_921-930.swf",
+  "bitmap": 4,
+  "original": "6a873a1964ea188b9a22a3b8a701e9a082179bd2f63aa6761228fc9b019658bd",
+  "png": "6a873a1964ea188b.png",
+  "ancho_original": 1000,
+  "alto_original": 1000,
+  "ancho": 112,
+  "alto": 112,
+  "densidad_original": 26.7
+ },
+ {
+  "swf": "cdn/swf/latest/swf/library/icons/skill_icon_921-930.swf",
+  "bitmap": 139,
+  "original": "1920c21cac410e6d87c3268178581d2876767feba303538c568a64642e44a601",
+  "png": "1920c21cac410e6d.png",
+  "ancho_original": 658,
+  "alto_original": 633,
+  "ancho": 84,
+  "alto": 81,
+  "densidad_original": 23.5
+ },
+ {
+  "swf": "cdn/swf/latest/swf/library/item_icons/item_icon_901-950.swf",
+  "bitmap": 100,
+  "original": "8257dc4d69c3322dad3f8d1bf34e4e5f037f64c2b38851c4c226e398665e739f",
+  "png": "8257dc4d69c3322d.png",
+  "ancho_original": 528,
+  "alto_original": 775,
+  "ancho": 144,
+  "alto": 211,
+  "densidad_original": 11.0
+ }
+]

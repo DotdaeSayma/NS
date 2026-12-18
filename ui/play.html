@@ -2,25 +2,74 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ninja Saga local</title>
+<link rel="icon" href="data:,">
 <style>
-  html, body { margin: 0; height: 100%; background: #1b1410; color: #f3e6d0; font-family: system-ui, sans-serif; }
-  header { display: flex; gap: 16px; align-items: center; height: 40px; box-sizing: border-box; padding: 0 16px; font-size: 14px; }
-  body { overflow: hidden; }
-  header a { color: #ffb347; }
-  #stage { width: min(100vw, calc((100vh - 40px) * 960 / 785)); height: min(calc(100vh - 40px), calc(100vw * 785 / 960)); margin: 0 auto; overflow: hidden; }
-  #stage ruffle-player { display: block; }
-  #stage ruffle-player { width: 100%; height: calc(100% * 839 / 785); }
+  /* El SWF declara 960x720, pero el contenido visible llega hasta y=785 (barra de amigos y popups).
+     Ruffle dibuja fuera del escenario, así que el reproductor mide 960x839 y #stage recorta a 960x785. */
+  :root { --bar: 40px; --fondo: #140e0b; --texto: #f3e6d0; --acento: #ffb347; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--fondo); color: var(--texto); font-family: system-ui, sans-serif; }
+  body { background: radial-gradient(ellipse at center, #2a1d15 0%, var(--fondo) 70%) fixed; }
+  #panel { display: flex; gap: 16px; align-items: center; height: var(--bar); box-sizing: border-box; padding: 0 16px; font-size: 14px; }
+  #panel a, #panel button { color: var(--acento); font: inherit; }
+  #panel button { background: none; border: 1px solid currentColor; border-radius: 4px; padding: 3px 10px; cursor: pointer; }
+  #panel button:hover, #panel a:hover { color: #ffd59a; }
+  #panel select { color: var(--acento); background: var(--fondo); font: inherit; border: 1px solid currentColor; border-radius: 4px; margin-left: 6px; }
+  #panel input[type=checkbox] { accent-color: var(--acento); margin: 0 4px 0 0; vertical-align: -2px; }
+  #fps { margin-left: 6px; font-variant-numeric: tabular-nums; }
+  #fps.lento { color: #ff8a65; }
+  #panel > * { flex: none; white-space: nowrap; }
+  #aviso { flex: 1 1 auto; font-size: 12px; color: #ffd59a; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 1250px) { #panel strong { display: none; } }
+  #aviso:empty { display: none; }
+  #stage {
+    position: absolute; left: 0; right: 0; top: var(--bar); bottom: 0; margin: auto; overflow: hidden;
+    width: min(100vw, calc((100vh - var(--bar)) * 960 / 785));
+    height: min(calc(100vh - var(--bar)), calc(100vw * 785 / 960));
+  }
+  #stage ruffle-player { display: block; width: 100%; height: calc(100% * 839 / 785); }
+  /* Con espacio a los lados (1080p y pantallas anchas), el juego usa toda la altura y los controles van a la izquierda. */
+  @media (min-aspect-ratio: 8/5) {
+    :root { --bar: 0px; }
+    #panel {
+      position: fixed; top: 0; left: 0; height: auto; flex-direction: column; align-items: flex-start; gap: 12px; padding: 16px;
+      max-width: calc((100vw - 100vh * 960 / 785) / 2);
+    }
+    #aviso { white-space: normal; }
+  }
 </style>
 </head>
 <body>
-<header>
+<nav id="panel">
   <strong>Ninja Saga local</strong>
   <a href="/admin" target="_blank">Editar valores</a>
   <a href="#" id="reload">Recargar juego</a>
-</header>
+  <button type="button" id="fullscreen" title="Esc para salir">Pantalla completa</button>
+  <label title="Afila la imagen del juego (Anime4K)">Nitidez
+    <select id="nitidez">
+      <option value="off">Apagada</option>
+      <option value="normal">Normal</option>
+      <option value="fuerte">Fuerte</option>
+    </select>
+  </label>
+  <label title="Suavizado de bordes (MSAA). Menos es más ligero para la GPU. Se aplica al recargar.">Bordes
+    <select id="bordes"><option value="high">Suaves (4x)</option><option value="medium">Medios (2x)</option><option value="low">Sin suavizar</option></select>
+  </label>
+  <label title="Frames por segundo que dibuja el juego (va a 24)"><input type="checkbox" id="verfps">FPS<output id="fps" hidden></output></label>
+  <span id="aviso" role="status"></span>
+</nav>
 <div id="stage"></div>
+<script src="/nitidez.js"></script>
 <script>
+  // Antialias (MSAA) de Ruffle 0.8: "high" = 4x, "medium" = 2x. Es lo que más GPU cuesta después del dibujo
+  // mismo: en la aldea a DPR 1, 8x ("16x16") pedía 24.6 ms de GPU por frame y 4x 16.8 ms, sin diferencia
+  // visible. En pantallas de alta densidad el canvas ya tiene el doble de píxeles por lado y 2x se ve igual
+  // que 4x (32 → 20 ms por frame). Ver INFORME de perf-pagina.
+  const highDensity = window.devicePixelRatio >= 2;
+  let calidad = null;
+  try { calidad = localStorage.getItem('ns-calidad'); } catch (e) {}
+  if (!['high', 'medium', 'low'].includes(calidad)) calidad = highDensity ? 'medium' : 'high';
   window.RufflePlayer = window.RufflePlayer || {};
   window.RufflePlayer.config = {
     publicPath: '/ruffle/',
@@ -30,6 +79,18 @@
     logLevel: 'warn',
     salign: 'T',
     forceAlign: true,
+    quality: calidad,
+    // WebGPU por defecto: en la aldea a DPR 2 con Bordes Suaves (4x en ambos) bajó GPU 33.7 → 27.8 ms/frame y
+    // JS 9.6 → 5.3 ms/frame frente a wgpu sobre WebGL2. WebGPU solo admite MSAA 1x o 4x: con Bordes Medios (2x)
+    // Ruffle dibuja a 1x. Si el navegador no tiene WebGPU o falla, Ruffle cae solo a wgpu-webgl.
+    // Para comparar: ?renderer=wgpu-webgl (o localStorage 'ns-renderer').
+    preferredRenderer: (() => {
+      let r = new URLSearchParams(location.search).get('renderer');
+      try { r = r || localStorage.getItem('ns-renderer'); } catch (e) {}
+      return ['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r) ? r : 'webgpu';
+    })(),
+    // Las fuentes de dispositivo (Verdana, Tahoma, Arial) las dibuja el navegador en vez del sustituto de Ruffle.
+    deviceFontRenderer: 'canvas',
     urlRewriteRules: [
       [/^https?:\/\/localhost\/Ninja(?:%20| )Saga\/web\//, location.origin + '/cdn/'],
       [/^https?:\/\/localhost\/Ninja(?:%20| )Saga\//, location.origin + '/'],
@@ -47,7 +108,120 @@
   player.ruffle().load({
     url: `https://cdn.ninjasaga.cc/ninja_saga.swf?fb_uid=${uid}%26fb_name=${name}%26time=0&nocache=${Date.now()}`,
   });
+  const leer = clave => { try { return localStorage.getItem(clave); } catch (e) { return null; } };
+  const guardar = (clave, valor) => { try { localStorage.setItem(clave, valor); } catch (e) {} };
+  // Aviso discreto en la franja; con recargar=true añade el enlace para recargar.
+  const aviso = document.getElementById('aviso');
+  let avisoTimer = 0;
+  function avisar(texto, recargar) {
+    aviso.textContent = texto + ' ';
+    if (recargar) {
+      const a = document.createElement('a');
+      a.href = '#'; a.textContent = 'Recargar';
+      a.onclick = event => { event.preventDefault(); location.reload(); };
+      aviso.append(a);
+    }
+    aviso.title = aviso.textContent;
+    clearTimeout(avisoTimer);
+    if (!recargar) avisoTimer = setTimeout(() => { aviso.textContent = ''; }, 20000);
+  }
+
+  // Nitidez (ui/nitidez.js): se recuerda en localStorage; por defecto, normal.
+  const nitidez = document.getElementById('nitidez');
+  nitidez.value = leer('ns-nitidez') || 'normal';
+  if (!nitidez.value) nitidez.value = 'normal';
+  Nitidez.poner(nitidez.value);
+  nitidez.onchange = () => {
+    Nitidez.poner(nitidez.value);
+    guardar('ns-nitidez', nitidez.value);
+    guardar('ns-nitidez-fija', '1'); // elegida a mano: el ajuste automático ya no la toca
+    player.focus();
+  };
   document.getElementById('reload').onclick = event => { event.preventDefault(); location.reload(); };
+
+  // Ruffle usa clientWidth/clientHeight (enteros). Si el reproductor mide fracciones de píxel o empieza
+  // a media coordenada, el navegador reescala el canvas y emborrona todo medio píxel: se redondea aquí.
+  const stage = document.getElementById('stage');
+  function snapStage() {
+    const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar')) || 0;
+    const width = Math.floor(Math.min(innerWidth, (innerHeight - bar) * 960 / 785));
+    const height = Math.floor(width * 785 / 960);
+    Object.assign(stage.style, {
+      margin: '0', right: 'auto', bottom: 'auto', width: width + 'px', height: height + 'px',
+      left: Math.floor((innerWidth - width) / 2) + 'px', top: bar + Math.floor((innerHeight - bar - height) / 2) + 'px',
+    });
+    player.style.height = Math.round(width * 839 / 960) + 'px';
+  }
+  snapStage();
+  addEventListener('resize', snapStage);
+
+  // Bordes (MSAA): Ruffle solo lo lee al cargar, así que el cambio se aplica al recargar.
+  const bordes = document.getElementById('bordes');
+  bordes.value = calidad;
+  bordes.onchange = () => {
+    guardar('ns-calidad', bordes.value);
+    guardar('ns-calidad-fija', '1');
+    avisar('Bordes: se aplica al recargar.', true);
+    player.focus();
+  };
+
+  // Indicador de FPS (opcional) y ajuste automático. Nitidez.frames cuenta los frames que dibuja Ruffle.
+  // Si el juego no sostiene ~24 fps durante unos segundos, baja un escalón: primero la nitidez (en vivo y
+  // solo por esta sesión), luego los bordes (al recargar). Lo que el usuario elige a mano queda fijo.
+  const fpsOut = document.getElementById('fps'), verFps = document.getElementById('verfps');
+  verFps.checked = leer('ns-fps') === '1';
+  fpsOut.hidden = !verFps.checked;
+  verFps.onchange = () => { guardar('ns-fps', verFps.checked ? '1' : '0'); fpsOut.hidden = !verFps.checked; player.focus(); };
+  const muestras = [];
+  let framesAntes = 0, desde = 0, bordesBajados = false, bordesWebgpu = false;
+  setInterval(() => {
+    // WebGPU solo tiene MSAA 1x o 4x: Ruffle dibuja "Medios (2x)" a 1x. El selector lo dice tal cual y, si no
+    // está elegida, esconde la opción "low", que con WebGPU ya no baja el antialias.
+    if (Nitidez.webgpu && !bordesWebgpu) {
+      bordesWebgpu = true;
+      bordes.options[1].textContent = 'Sin suavizar';
+      if (bordes.value !== 'low') bordes.options[2].hidden = true;
+    }
+    const n = Nitidez.frames - framesAntes;
+    framesAntes += n;
+    const meta = player.ruffle().metadata;
+    const objetivo = (meta && meta.frameRate) || 24, umbral = objetivo * 0.83;
+    fpsOut.value = n;
+    fpsOut.classList.toggle('lento', n > 0 && n < umbral);
+    // Pestaña oculta, ventana tapada o juego cargando: no cuenta. Tras arrancar o tras un ajuste, espera.
+    if (document.hidden || n === 0) { muestras.length = 0; desde = 0; return; }
+    const ahora = performance.now();
+    if (!desde) desde = ahora + 20000;
+    if (ahora < desde) return;
+    muestras.push(n);
+    if (muestras.length > 8) muestras.shift();
+    // 6 de los últimos 8 segundos por debajo de ~20 fps (una carga de 2-3 s no basta).
+    if (muestras.length < 8 || muestras.filter(x => x < umbral).length < 6) return;
+    const media = Math.floor(muestras.reduce((a, b) => a + b) / muestras.length);
+    muestras.length = 0;
+    desde = ahora + 10000;
+    if (leer('ns-nitidez-fija') !== '1' && nitidez.value !== 'off') {
+      nitidez.value = nitidez.value === 'fuerte' ? 'normal' : 'off';
+      Nitidez.poner(nitidez.value);
+      avisar(`Iba a ${media} fps: bajé la nitidez a ${nitidez.selectedOptions[0].textContent} por ahora. Elegirla a mano la fija.`);
+    } else if (leer('ns-calidad-fija') !== '1' && !bordesBajados && bordes.selectedIndex < bordes.options.length - 1
+      && !bordes.options[bordes.selectedIndex + 1].hidden) {
+      bordesBajados = true;
+      bordes.selectedIndex++;
+      guardar('ns-calidad', bordes.value);
+      avisar(`Iba a ${media} fps: los bordes bajan a ${bordes.selectedOptions[0].textContent} al recargar.`, true);
+    }
+  }, 1000);
+
+  const fullscreenButton = document.getElementById('fullscreen');
+  fullscreenButton.onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+    player.focus();
+  };
+  document.addEventListener('fullscreenchange', () => {
+    fullscreenButton.textContent = document.fullscreenElement ? 'Salir (Esc)' : 'Pantalla completa';
+  });
 </script>
 </body>
 </html>

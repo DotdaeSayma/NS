@@ -1,5 +1,5 @@
 diff --git a/server/chardata.js b/server/chardata.js
-index 90c9928..0bc27e4 100644
+index 90c9928..44848f9 100644
 --- a/server/chardata.js
 +++ b/server/chardata.js
 @@ -10,6 +10,7 @@ const fs = require('fs');
@@ -19,7 +19,22 @@ index 90c9928..0bc27e4 100644
      if (key) { all[key] = c; save(all); }
    }
  
-@@ -286,7 +287,7 @@ function migrasiInventaris(c) {
+@@ -272,7 +273,13 @@ function migrasiInventaris(c) {
+   let pindah = 0;
+   for (const e of c.items) {
+     const k = kantongDari(String(e));
+-    if (k && k.bag !== 'items') {
++    const material = String(e).replace(/^item/, '');
++    if (/^(6[0-3]\d|64[0-4])$/.test(material)) {
++      // Material de caza guardado como objeto por el servidor viejo: va a c.materials.
++      c.materials = c.materials || {};
++      c.materials[material] = (Number(c.materials[material]) || 0) + 1;
++      pindah++;
++    } else if (k && k.bag !== 'items') {
+       if (!Array.isArray(c[k.bag])) c[k.bag] = [];
+       if (!c[k.bag].includes(k.num)) c[k.bag].push(k.num);
+       pindah++;
+@@ -286,7 +293,7 @@ function migrasiInventaris(c) {
      console.log('### inventaris dibersihkan: ' + pindah +
                  ' entri dipindah ke kantong yang benar');
      const all = load();
@@ -28,7 +43,7 @@ index 90c9928..0bc27e4 100644
      if (key) { all[key] = c; save(all); }
    }
    return c;
-@@ -570,7 +571,7 @@ function emptyRecord() {
+@@ -570,7 +577,7 @@ function emptyRecord() {
   * adanya), jadi cukup ditimpa. */
  function setElements(arr) {
    const all = load();
@@ -37,7 +52,7 @@ index 90c9928..0bc27e4 100644
    if (!key) return null;
    const c = all[key];
    c.elements = [0, 1, 2, 3, 4].map(i => Number(arr && arr[i]) || 0);
-@@ -583,12 +584,19 @@ function setElements(arr) {
+@@ -583,12 +590,19 @@ function setElements(arr) {
   * skillId datang sebagai "skill123" atau angka; disimpan sebagai angka. */
  function addSkill(skillId) {
    const all = load();
@@ -58,7 +73,7 @@ index 90c9928..0bc27e4 100644
    all[key] = c;
    save(all);
    return c;
-@@ -598,7 +606,7 @@ function addSkill(skillId) {
+@@ -598,7 +612,7 @@ function addSkill(skillId) {
   * Kebalikan addItem: buang dari kantong yang sesuai, tambahkan uangnya. */
  function removeItem(itemId, jumlah, kembaliGold) {
    const all = load();
@@ -67,7 +82,7 @@ index 90c9928..0bc27e4 100644
    if (!key) return null;
    const c = all[key];
  
-@@ -636,7 +644,7 @@ function removeItem(itemId, jumlah, kembaliGold) {
+@@ -636,7 +650,7 @@ function removeItem(itemId, jumlah, kembaliGold) {
   * disimpan sebagai String(...) apa adanya. */
  function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
    const all = load();
@@ -76,7 +91,7 @@ index 90c9928..0bc27e4 100644
    if (!key) return null;
    const c = all[key];
    c.equip = {
-@@ -647,8 +655,9 @@ function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
+@@ -647,8 +661,9 @@ function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
      // Jutsu terpasang, disimpan sebagai id telanjang. Klien mengirim
      // ["skill13","skill16"] dan membacanya kembali lewat
      // character_equipped_skills yang di-split "," lalu di-int().
@@ -88,7 +103,7 @@ index 90c9928..0bc27e4 100644
        : ((c.equip && c.equip.jutsu) || []),
    };
    all[key] = c;
-@@ -681,7 +690,7 @@ function kantongDari(id) {
+@@ -681,7 +696,7 @@ function kantongDari(id) {
  
  function addItem(itemId, jumlah, hargaGold, hargaToken) {
    const all = load();
@@ -97,7 +112,7 @@ index 90c9928..0bc27e4 100644
    if (!key) return null;
    const c = all[key];
    const n = Math.max(1, Number(jumlah) || 1);
-@@ -1346,8 +1355,10 @@ function hitungRank(c) {
+@@ -1346,8 +1361,10 @@ function hitungRank(c) {
    if (semuaTuntas(m, EXAM_JOUNIN)) seharusnya = 4;      // JOUNIN
    if (semuaTuntas(m, EXAM_SPECIAL_JOUNIN) ||
        semuaTuntas(m, EXAM_SPECIAL_JOUNIN_EASY)) seharusnya = 6;   // SPECIAL_JOUNIN
@@ -110,7 +125,7 @@ index 90c9928..0bc27e4 100644
    return Math.max(sekarang, seharusnya);
  }
  
-@@ -2891,9 +2902,14 @@ function buildExtraData(c, sessionKey) {
+@@ -2891,9 +2908,14 @@ function buildExtraData(c, sessionKey) {
      requests:                                [],
      roulette_allowed:                        true,
      sakura_event: null,
@@ -128,10 +143,208 @@ index 90c9928..0bc27e4 100644
      // WAJIB string 2 digit, bukan angka. MapBase.initBuildings() merender digit
      // "Season" di gedung Clan/Crew dengan gotoAndStop("d" + charAt(i)) dan loop-nya
      // SELALU 2 iterasi tanpa cek panjang string. Kalau nilainya angka (mis. 0) lalu
+diff --git a/server/eventos.js b/server/eventos.js
+new file mode 100644
+index 0000000..1bb76d3
+--- /dev/null
++++ b/server/eventos.js
+@@ -0,0 +1,183 @@
++'use strict';
++/* Eventos especiales (Halloween y demás): lo que el servidor necesita para jugarlos completos.
++ *
++ * 1. Recompensa de los jefes de evento.
++ *    Halloween_battle_2016.swf (clase Halloween2016Battle) arma su lista de jefes en el
++ *    constructor (body 669 @60-313): cinco jefes, cada uno con
++ *        enemy: ['enemy534'|'enemy536'|'enemy537'|'enemy538'|'enemy535']
++ *        xp = gold = 300 * nivel del personaje,  reward: ['item1027_1']
++ *    goBattle pone Central.battle.bossId = id y subType = SUBTYPE_BOSS, así que al ganar el
++ *    cliente cierra el combate con ItemDAO.getBossReward (Battle.callBattleFinishHAV @2084),
++ *    el mismo servicio del Hunting House. Ese handler da siempre la misma recompensa fija
++ *    (xp_1000, gold_500, item_600, item_604), de modo que el evento nunca entregaba su dulce
++ *    (item1027, Silver Pumpkin Treat), que es lo que se canjea por los premios.
++ *    Aquí se responde solo cuando el jefe es de un evento; el resto sigue al handler original.
++ *
++ * 2. ItemDAO.forgeObject (Material Market, material_house.swf, MaterialHouse.gotoForgeObject).
++ *    args: [sessionKey, '<id>' | 'pet<id>', lang]. forgeObjectResult lee:
++ *        materials        "id:cant,..." que el cliente quita de su inventario TYPE_MATERIAL
++ *        already_upgrade  1 = el jutsu ya se tenía: muestra "Each skill could be claimed ONCE only."
++ *                         y no agrega nada (forgeObjectResult @319-371); 0 = forja hecha
++ *        player_pet       solo mascotas: la entrada nueva de player_pet
++ *        expiry_data      opcional (null)
++ *    El cliente agrega el objeto forjado por su cuenta; el servidor guarda: descuenta la receta
++ *    (forge-recipes.json, generado por tools-forge-recetas.py desde data_library_en.swf) y da
++ *    el objeto.
++ *
++ * 3. Combate Kage (kage_battle.swf, clase Special_enemy_one_9th). Anni9th.getBattleStatus no
++ *    tenía handler: result.energy llegaba vacío (0) y el botón Attack pide energy >= 10
++ *    (setPanelContent @194-199), así que había que "comprar energía" antes de cada combate.
++ *
++ * 4. Aldea de evento. Main.applyGlobalEventMap (code_library) usa
++ *    extraData.global_event = { enabled, map_swf, hide_menu } de CharacterDAO.getExtraData para
++ *    cargar swf/maps/<map_swf>.swf en vez de map_1.swf (la aldea de Halloween 2016, que es la de
++ *    siempre). NS_VILLAGE_MAP (ns.mjs lo toma de config.json "aldea") elige el mapa; en upstream
++ *    solo hay map_1 y 9th_map_2018 (aniversario 9). Los botones de evento de la izquierda no
++ *    dependen de esto: Main.updateMapSideBtn los pone visibles siempre.
++ */
++const fs = require('fs');
++const path = require('path');
++
++const RECETAS_JSON = path.join(__dirname, 'forge-recipes.json');
++
++// Jefes de evento: id del jefe -> recompensa. xp y gold se multiplican por el nivel.
++//
++// Halloween: además del Silver Pumpkin Treat (1027) que anuncia el panel, cada jefe suelta un
++// Gold Pumpkin Treat (1026). En el juego original el 1026 solo llegaba de amigos de Facebook
++// ("Trick or Treat": SNS.sendRequestNotify hace parent.postMessage({action:'show_friends',
++// request_type:'request_item', requested_item:'item_1026'}) y nadie lo contesta en local), y 9 de
++// los 11 premios del Material Market lo piden (forge-recipes.json). Sin esto no se podían canjear.
++const HALLOWEEN = { evento: 'Halloween', xpPorNivel: 300, goldPorNivel: 300, materiales: { 1027: 1, 1026: 1 } };
++const BOS_EVENTO = {
++  // Halloween 2016 (en el juego: "Halloween Event 2026"), Halloween2016Battle
++  enemy534: HALLOWEEN, enemy535: HALLOWEEN, enemy536: HALLOWEEN, enemy537: HALLOWEEN, enemy538: HALLOWEEN,
++};
++
++module.exports = function eventos({ chars, log }) {
++  const personaje = () => chars.characterById(chars.getActiveId()) || chars.firstCharacter();
++
++  function sumarMaterial(id, cantidad) {
++    const c = personaje();
++    const actual = Number(((c && c.materials) || {})[String(id)]) || 0;
++    return chars.setMaterial(String(id), actual + cantidad);
++  }
++
++  /* ItemDAO.getBossReward de un jefe de evento, o null si no lo es.
++   * args[2] es bossId: los ids de los enemigos separados por coma. */
++  function recompensaBosEvento(args) {
++    const ids = String((args && args[2]) || '').split(',').filter(Boolean);
++    const bos = ids.map(id => BOS_EVENTO[id]).find(Boolean);
++    if (!bos) return null;
++    const c = personaje();
++    const nivel = Number(c && c.level) || 1;
++    const xp = bos.xpPorNivel * nivel;
++    const gold = bos.goldPorNivel * nivel;
++    const barang = [];
++    for (const [id, n] of Object.entries(bos.materiales)) {
++      sumarMaterial(id, n);
++      for (let i = 0; i < n; i++) barang.push('item_' + id);
++    }
++    // El cliente suma xp y oro en pantalla a partir de las cadenas xp_N / gold_N, pero no las
++    // manda después en CharacterService.updateCharacter (llega +0 / +0), así que se guardan aquí.
++    chars.addProgress(xp, gold);
++    log('   jefe de evento ' + bos.evento + ' (' + ids.join(',') + '): +' + xp + ' xp, +' + gold +
++        ' gold, ' + barang.join(', '));
++    return {
++      status: 1, error: null,
++      result: null,
++      reward: ['xp_' + xp, 'gold_' + gold].concat(barang),
++      reward_get: barang,
++      reward_items: [], player_pet: [],
++      extra_reward: null, extra_reward_get: null, pet: null,
++      gold: 0, xp: 0, dmg: 0, double_reward: false, message: '', z9f: null,
++    };
++  }
++
++  let recetas = null;
++  function receta(id) {
++    if (!recetas) {
++      try { recetas = JSON.parse(fs.readFileSync(RECETAS_JSON, 'utf8')); }
++      catch (e) { log('   !! no se pudo leer forge-recipes.json (corre tools-forge-recetas.py): ' + e.message); return null; }
++    }
++    return recetas[id] || null;
++  }
++
++  // Cuántas unidades del material <num> tiene el personaje: en materials y, por datos viejos
++  // guardados como objeto común, también en items.
++  function cuenta(c, num) {
++    const enMat = Number(((c && c.materials) || {})[num]) || 0;
++    const enItems = Array.isArray(c && c.items) ? c.items.filter(x => String(x) === num).length : 0;
++    return { enMat, enItems, total: enMat + enItems };
++  }
++
++  function forjar(args) {
++    const pedido = String((args && args[1]) || '');
++    const esPet = /^pet\d+$/.test(pedido);
++    const r = receta(pedido);
++    const c = personaje();
++    if (!r || !c) {
++      log('   forja: sin receta para ' + pedido);
++      return { status: 0, error: 'No hay receta para ' + pedido };
++    }
++    const sk = pedido.match(/^skill(\d+)$/);
++    if (sk && Array.isArray(c.skills) && c.skills.map(String).includes(sk[1])) {
++      log('   forja: ' + pedido + ' ya se tenía');
++      return { status: 1, error: null, result: null, materials: '', already_upgrade: 1, player_pet: null, expiry_data: null };
++    }
++    const partes = r.material.split(',').map(p => p.split(':')).map(([id, n]) => [String(id), Number(n)]);
++    const falta = partes.filter(([id, n]) => cuenta(c, id).total < n);
++    if (falta.length) {
++      log('   forja de ' + pedido + ': faltan materiales ' + falta.map(([id, n]) => id + ' x' + n).join(', '));
++      return { status: 0, error: 'Faltan materiales' };
++    }
++    for (const [id, n] of partes) {
++      const { enMat } = cuenta(personaje(), id);
++      const deMat = Math.min(enMat, n);
++      if (deMat) chars.setMaterial(id, enMat - deMat);
++      if (n - deMat) chars.removeItem('item' + id, n - deMat);
++    }
++    if (r.base) chars.removeItem(r.base, 1);
++    let playerPet = null;
++    if (esPet) {
++      const petId = pedido.replace(/^pet/, '');
++      chars.addPet({ id: petId });
++      playerPet = (chars.daftarPet(personaje(), args && args[0]) || []).find(p => String(p.id) === petId) || null;
++    } else {
++      if (sk) chars.addSkill(sk[1]);
++      else chars.addItem(pedido, 1);
++    }
++    log('   forja: ' + pedido + ' <- ' + r.material);
++    return {
++      status: 1, error: null, result: null,
++      materials: r.material,
++      already_upgrade: 0,
++      player_pet: playerPet,
++      expiry_data: null,
++    };
++  }
++
++  const ALDEA = String(process.env.NS_VILLAGE_MAP || '').replace(/\.swf$/, '');
++  function conAldea(res) {
++    if (ALDEA && ALDEA !== 'map_1' && res && res.result && typeof res.result === 'object') {
++      res.result.global_event = { enabled: true, map_swf: ALDEA, hide_menu: false };
++    }
++    return res;
++  }
++
++  return {
++    recompensaBosEvento,
++    conAldea,
++    handlers: {
++      'ItemDAO.forgeObject': args => forjar(args),
++      'Anni9th.getBattleStatus': () => ({
++        status: 1, error: null, z9f: null,
++        result: { energy: 50, max_energy: 50, refill_interval: 0, refill_remain: 0 },
++      }),
++      'Anni9th.buyBattleEnergy': () => ({ status: 1, error: null, result: null }),
++      'Anni9th.startBattle': args => {
++        log('   combate Kage contra: ' + ((args && args[1]) || '?'));
++        return { status: 1, error: null, result: null };
++      },
++    },
++  };
++};
 diff --git a/server/index.js b/server/index.js
-index 7dd54b0..a3b9c05 100644
+index 7dd54b0..43de67b 100644
 --- a/server/index.js
 +++ b/server/index.js
+@@ -18,7 +18,7 @@ const chars = require('./chardata');
+ const { cloneFrom } = require('./assetclone');
+ const HARGA = require('./harga');   // id -> [gold, crystal]
+ 
+-const PORT = 8080;
++const PORT = Number(process.env.NS_GAME_PORT) || 8080;
+ const LOG = path.join(__dirname, 'amf-log.txt');
+ 
+ // Salt dari slot ClientLibrary._s
 @@ -30,7 +30,7 @@ const IS_NEW_ACCOUNT = 0;
  // Ninja Emblem = keanggotaan premium. Ubah ke false untuk kembali biasa.
  // Nilainya dikonfirmasi dari konstanta kelas ninjasaga:Account di
@@ -150,7 +363,93 @@ index 7dd54b0..a3b9c05 100644
    sessionKey: 'localdevsession0001',
  };
  
-@@ -972,6 +972,26 @@ const handlers = {
+@@ -231,11 +231,81 @@ const EUDEMON_ROOM = [
+  *     zone0  diperlakukan khusus: hanya elemen pertama tiap sub-larik
+  *     zoneN  larik id musuh; N memilih movieclip EasyBoss<N> di peta
+  */
+-const HUNTING_ZONE = {
+-  zone0: [],
+-  zone1: ['enemy338', 'enemy339'],
+-  zone2: ['enemy340', 'enemy341'],
++/* Jefes del Hunting House y su rotacion.
++ *
++ * Antes se mandaba siempre la misma lista fija (enemy338-341 en dos zonas), por
++ * eso el panel mostraba siempre los mismos cuatro dragones. El juego original
++ * cambiaba los jefes cada dia ("New Bosses will appear at 00:00 everyday").
++ *
++ * Los jefes reales son los enemigos de ENEMY_DATA (data_library_en.swf) con campo
++ * `material`; esa lista es la recompensa que el panel muestra. Los dragones no
++ * tienen material y siguen dando HADIAH_MATERIAL. enemy90 (Ao Tengu) queda fuera:
++ * development = 1. Especiales: solo los que el panel sabe dibujar en eventBoss2.
++ *
++ * Cada visita reparte de una baraja: zonas 1-3 con un jefe (EasyBoss<N>) y 4-5
++ * con dos (HardBoss<N>). Al agotarse se baraja de nuevo, asi salen todos en tres
++ * visitas. zone0 lleva un especial, tambien por turnos.
++ */
++const HUNTING_BOSS = {
++  enemy83: '600,601,602,603,604,605,606,607', enemy88: '604,605,606,607,608,609,610',
++  enemy89: '617,618,631,632,633', enemy91: '611,612,613,631,632,633',
++  enemy94: '614,615,616,631,632,633', enemy106: '619,620,621,604,605,606,607',
++  enemy120: '622,623,604,605,606,607', enemy155: '624,625,626,627,628,629,630',
++  enemy195: '604,605,606,607,628,629,630,631,632,633', enemy196: '604,605,606,607,628,629,630,631,632,633',
++  enemy197: '604,605,606,607,628,629,630,631,632,633', enemy198: '604,605,606,607,628,629,630,631,632,633',
++  enemy338: '', enemy339: '', enemy340: '', enemy341: '',
++};
++const HUNTING_ESPECIAL = {
++  enemy200: '636', enemy201: '636', enemy202: '636', enemy203: '636', enemy210: '', enemy264: '642',
+ };
++const HUNTING_ZONAS = [1, 1, 1, 2, 2];
++
++function baraja(ids) {
++  let mazo = [];
++  return n => {
++    const sale = [];
++    while (sale.length < n) {
++      if (!mazo.length) {
++        mazo = ids.filter(id => !sale.includes(id));
++        for (let i = mazo.length - 1; i > 0; i--) {
++          const j = Math.floor(Math.random() * (i + 1));
++          [mazo[i], mazo[j]] = [mazo[j], mazo[i]];
++        }
++      }
++      sale.push(mazo.pop());
++    }
++    return sale;
++  };
++}
++const sacarJefes = baraja(Object.keys(HUNTING_BOSS));
++const sacarEspecial = baraja(Object.keys(HUNTING_ESPECIAL));
++
++function huntingList() {
++  const jefes = sacarJefes(HUNTING_ZONAS.reduce((a, b) => a + b, 0));
++  const lista = { zone0: [sacarEspecial(1)] };
++  HUNTING_ZONAS.forEach((n, i) => { lista['zone' + (i + 1)] = jefes.splice(0, n); });
++  return lista;
++}
++
++/* Los materiales de caza (item600-644; animation 'material' en data_library) van a
++ * c.materials: el cliente arma el inventario TYPE_MATERIAL con character_material
++ * (DataParser.parseRawCharacter) y la forja los busca ahi; en c.items caen en TYPE_ITEM. */
++const MATERIAL_CAZA = /^item_?(6[0-3]\d|64[0-4])$/;
++function darMaterial(id) {
++  const num = String(id).replace(/^item_?/, '');
++  const c = chars.characterById(chars.getActiveId()) || {};
++  return chars.setMaterial(num, (Number((c.materials || {})[num]) || 0) + 1);
++}
++
++/* Un material al azar de cada jefe vencido; los que no tienen, los de siempre. */
++function materialesDe(jefes) {
++  const sale = [];
++  for (const id of jefes) {
++    const lista = (HUNTING_BOSS[id] || HUNTING_ESPECIAL[id] || '').split(',').filter(Boolean);
++    if (lista.length) sale.push('item_' + lista[Math.floor(Math.random() * lista.length)]);
++  }
++  return sale.length ? sale : HADIAH_MATERIAL;
++}
+ 
+ /* Hadiah yang tampil di jendela akhir pertarungan.
+  *
+@@ -972,6 +1042,26 @@ const handlers = {
      return { status: 1, error: null, character_reward: 1 };
    },
  
@@ -177,7 +476,7 @@ index 7dd54b0..a3b9c05 100644
    // Notice ujian Special Jounin sudah dilihat. args: [sessionKey]
    //
    // Dikirim Main.SJENoticeOk saat tombol OK di popup ditekan.
-@@ -1301,17 +1321,18 @@ const handlers = {
+@@ -1301,17 +1391,18 @@ const handlers = {
  
    // Naikkan level skill bloodline.
    // args (BloodlineProfile.ConfirmUpgrade):
@@ -200,3 +499,49 @@ index 7dd54b0..a3b9c05 100644
  
      const h = chars.naikkanSkillBloodline(skillId, level, biaya);
      if (!h || h.gagal) {
+@@ -2217,7 +2308,7 @@ const handlers = {
+ 
+   'ItemDAO.getCharacterHuntingList': () => ({
+     status: 1, error: null,
+-    hunting_list: HUNTING_ZONE,
++    hunting_list: huntingList(),
+     hunting_cost: 0,
+     update_time: 0,
+     get_hunting_passport: 1,
+@@ -2553,12 +2644,14 @@ const handlers = {
+     };
+   },
+ 
+-  'ItemDAO.getBossReward': () => {
++  'ItemDAO.getBossReward': (args) => {
+     // Klien hanya MENAMPILKAN isi reward; penyimpanannya tugas server.
+-    for (const h of barangHadiah()) {
+-      try { beriHadiah(h); } catch (e) { log('   !! hadiah ' + h + ': ' + e.message); }
++    // args[2] = jefes vencidos ("enemy83,enemy88"): cada uno da uno de sus materiales.
++    const materiales = materialesDe(String((args && args[2]) || '').split(','));
++    for (const h of materiales) {
++      try { MATERIAL_CAZA.test(h) ? darMaterial(h) : beriHadiah(h); } catch (e) { log('   !! hadiah ' + h + ': ' + e.message); }
+     }
+-    return balasanHadiah();
++    return balasanHadiah({ reward: HADIAH_BOS.concat(materiales), reward_get: materiales });
+   },
+ 
+   // Dipanggil layar pembuatan/pemilihan karakter.
+@@ -2753,7 +2846,17 @@ const handlers = {
+   'SystemService.login': () => ({ status: 1, error: null }),
+ };
+ 
++// Eventos especiales (recompensa de jefes de evento, forja del Material Market): ver eventos.js
++const EVENTOS = require('./eventos')({ chars, log });
++Object.assign(handlers, EVENTOS.handlers);
++const extraDataSinEvento = handlers['CharacterDAO.getExtraData'];
++handlers['CharacterDAO.getExtraData'] = args => EVENTOS.conAldea(extraDataSinEvento(args));
++
+ function dispatch(target, args) {
++  if (target === 'ItemDAO.getBossReward') {
++    const r = EVENTOS.recompensaBosEvento(args);
++    if (r) return r;
++  }
+   const h = handlers[target];
+   if (h) {
+     log('   -> handler ADA');

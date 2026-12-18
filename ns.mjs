@@ -9,13 +9,14 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.join(ROOT, 'upstream', 'server');
 const CHARACTERS = path.join(SERVER_DIR, 'characters.json');
 const CONFIG = path.join(ROOT, 'config.json');
-const PORT = 8081;
-const GAME_PORT = 8080;
+const PORT = Number(process.env.NS_PORT) || 8081;
+const GAME_PORT = Number(process.env.NS_GAME_PORT) || 8080;
 
 const OWN_FILES = {
   '/': ['ui/play.html', 'text/html; charset=utf-8'],
   '/admin': ['ui/admin.html', 'text/html; charset=utf-8'],
   '/ruffle/ruffle.js': ['vendor/package/ruffle.js', 'application/javascript'],
+  '/nitidez.js': ['ui/nitidez.js', 'application/javascript'],
 };
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -36,6 +37,9 @@ function startGame() {
       ...process.env,
       NS_EMBLEM: config.emblem ? '1' : '0',
       NS_ACCOUNT_TOKENS: String(config.accountTokens),
+      // Aldea: "map_1" (Halloween, la de siempre) o "9th_map_2018" (aniversario 9). Ver eventos.js.
+      NS_VILLAGE_MAP: config.aldea || '',
+      NS_GAME_PORT: String(GAME_PORT),
     },
   });
   game.on('exit', () => {
@@ -118,6 +122,13 @@ const front = http.createServer((req, res) => {
     const file = path.join(ROOT, 'vendor', 'package', path.basename(pathname));
     if (fs.existsSync(file)) {
       res.writeHead(200, { 'Content-Type': 'application/wasm' });
+      return res.end(fs.readFileSync(file));
+    }
+  }
+  if (req.method === 'GET' && pathname.startsWith('/anime4k/') && pathname.endsWith('.glsl')) {
+    const file = path.join(ROOT, 'vendor', 'anime4k', path.basename(pathname));
+    if (fs.existsSync(file)) {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end(fs.readFileSync(file));
     }
   }

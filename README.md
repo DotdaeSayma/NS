@@ -49,6 +49,19 @@ En el panel cambias tokens, emblema, oro, nivel y demás. Al guardar, el servido
 - **Barra de jutsus.** El cliente manda los jutsus equipados como objeto `{"0": "skill13", ...}` y `setEquip` solo los guardaba si llegaban como lista, así que la barra nunca se guardaba. Ya acepta ambas formas.
 - `caddy.exe`, `flashplayer_32_sa_debug.exe` y `server/cek-koneksi.js` del upstream no se usan.
 
+## Calidad de imagen y 1080p
+
+- **Tamaño.** El juego ocupa toda la altura de la ventana. Si sobra espacio a los lados (pantallas de 16:10 o más anchas, como 1920x1080), los enlaces y el botón **Pantalla completa** van en la franja izquierda; en ventanas más angostas van en una barra arriba. Esc sale de pantalla completa.
+- **Recorte.** El SWF declara 960x720, pero lo visible llega hasta y=785 (barra de amigos y popups). El reproductor mide 960x839 y la página recorta a 960x785.
+- **Antialias.** Al arrancar, el juego fijaba `stage.quality = HIGH`, que en Ruffle es MSAA 4x (en Flash eran 16 muestras) y además pisaba la calidad de la página. `python3 tools-render.py aplicar` quita esa línea (lo corre `setup.sh`; `estado` dice si está puesto). Ahora la calidad la elige `play.html`: `high` (4x) en pantallas normales y `medium` (2x) en Retina, donde el canvas ya tiene el doble de píxeles por lado. Más muestras no se notan y cuestan mucha GPU: 8x (`16x16`) pedía un 47% más de GPU que 4x en la aldea. El selector de calidad del menú **Option** del juego sigue funcionando, pero sus opciones son las de Flash (HIGH = 4x).
+- **Fuentes.** Los textos con fuentes de dispositivo (Verdana, Tahoma, Arial, Times New Roman) los dibuja el navegador (`deviceFontRenderer: 'canvas'`) con las fuentes del sistema, en vez del sustituto Noto Sans de Ruffle. Verdana es más ancha que Noto Sans: un texto traducido que antes cabía puede no caber.
+- **Renderizador.** La página pide WebGPU (`preferredRenderer: 'webgpu'`); si el navegador no lo tiene, Ruffle cae solo a `wgpu-webgl`. En la aldea a DPR 2 WebGPU gasta 5 ms de JS por frame en vez de 9.5, y a igual antialias (4x) 28 ms de GPU en vez de 34. Para comparar: `?renderer=wgpu-webgl`. El renderizador `webgl` es más barato pero no dibuja filtros (los letreros quedan sin contorno), así que no se usa.
+- **Nitidez.** Selector en la franja: Apagada, Normal (por defecto) o Fuerte, recordado en el navegador. `ui/nitidez.js` copia cada frame nuevo de Ruffle a otro canvas WebGL2 y le pasa Anime4K Restore CNN, que `setup.sh` baja a `vendor/anime4k/`: la red S en Normal y la M en Fuerte. Afila sobre todo los bitmaps a 1x que el juego agranda (fondos, cartas, paneles); el texto no gana halos. Normal cuesta poco (unos 0.5 ms de GPU por frame a 1080p, 1 ms en Retina); Fuerte, unas 3-4 veces más.
+- **Bordes.** Selector en la franja para el antialias (Suaves 4x, Medios 2x, Sin suavizar). Por defecto Suaves, o Medios en Retina. WebGPU solo admite 4x o nada, así que con WebGPU Medios queda sin suavizar y el selector lo dice. Ruffle solo lo lee al cargar: se aplica al recargar.
+- **Farolitos de la aldea.** `map_1.swf` dibujaba cada farolito dos veces: la forma normal y encima una copia en modo `add` al 44%. Ruffle 0.8 pinta cada objeto con fusión no normal en una capa del tamaño del escenario (22 pasadas por frame). `python3 tools-fusion-mapa.py aplicar` quita la copia y le pone a la base un multiplicador de color 1.44, que da el mismo color (lo corre `setup.sh`; `estado` dice cuántas quedan).
+- **FPS y ajuste automático.** La casilla **FPS** muestra cuántos frames dibuja el juego por segundo (va a 24). Si durante unos segundos no llega a ~20, la página baja un escalón y lo avisa en la franja: primero la nitidez (al momento y solo por esa sesión), luego los bordes (al recargar). Lo que eliges a mano en Nitidez o Bordes queda fijo y el ajuste ya no lo toca.
+- **Lentitud.** El juego está limitado por la GPU, no por la CPU: si otro programa la ocupa (otro Chrome con el juego, por ejemplo), baja a 10 fps aunque los filtros estén apagados.
+
 ## Datos reales de los jutsus
 
 `python3 tools-skill-data.py` lee el bytecode de `data_library_en.swf` y genera `skill-data.json`
@@ -85,3 +98,24 @@ duración, como la quemadura de un arma):
     python3 tools-item-amount.py wpn1691 burn 15
 
 El cliente no valida la firma (`hash`) de cada efecto, así que se deja la que había.
+
+## Calidad del arte
+
+Casi todo el arte es vectorial y Ruffle lo dibuja nítido a cualquier tamaño. Lo que se degrada al
+ampliar a 1080p son los bitmaps: 1 204 rellenos de bitmap en 227 SWF estaban marcados sin suavizado
+(tipos 0x42/0x43), y Ruffle los dibuja con vecino más cercano. Se nota en fondos de combate, iconos de
+jutsus y en la barra de amigos de la aldea.
+
+```
+python3 tools-calidad-arte.py censo [--json censo.json]   # números del arte, no escribe
+python3 tools-calidad-arte.py aplicar                     # suaviza esos rellenos (lo llama setup.sh)
+python3 tools-calidad-arte.py validar                     # relee los SWF cambiados contra su .original
+```
+
+`aplicar` cambia un byte por relleno, guarda `<archivo>.original` la primera vez y no reescribe nada
+si ya está aplicado. Para deshacer un SWF, copia su `.original` encima.
+
+`aplicar` también reduce 8 bitmaps de iconos de jutsus y objetos que venían enormes (hasta
+2682×1788 para un cuadro de ~50 px). Ruffle no usa mipmaps, así que se veían como puntos sueltos
+(por ejemplo, S35 Magnetic Cut). Las versiones reducidas están en `patches/arte/` con su
+`iconos.json`; las genera `python3 tools-calidad-arte.py generar-iconos`, que necesita ffmpeg.
