@@ -129,6 +129,7 @@ void main() {
   let fuentes = null, par = 0, programaDif = null, programaDil = null, previo = null; // previo: qué se calculó la última vez
   let soloCambios = true; // Nitidez.soloCambios = false recalcula siempre todo (para comparar)
   let ultimosTodo = 0; // frames en que hubo que recalcular todo (Nitidez.estado.completos)
+  let medirCambios = false, cambios = [0, 0]; // diagnóstico: fracción media de bloques recalculados (lee el mapa cada 30 frames)
   let modo = 'off', cantidad = 0, tope = -1, oscuro = -1, mascara = null, error = null, procesados = 0;
   // [tope claro, tope oscuro, máscara desde, máscara hasta] para el paso final (WebGL2 y WebGPU)
   const limites = () => [tope, oscuro >= 0 ? oscuro : tope, mascara ? mascara[0] : 0, mascara ? mascara[1] : 0];
@@ -364,6 +365,13 @@ void main() {
       gl.uniform1i(gl.getUniformLocation(programaDil, 'R'), Math.ceil(radio / BLOQUE));
       gl.uniform1f(gl.getUniformLocation(programaDil, 'NS_FLIP'), 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (medirCambios && procesados % 30 === 0) {
+        const px = new Float32Array(bw * bh * 4);
+        gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.FLOAT, px);
+        let n = 0;
+        for (let i = 0; i < px.length; i += 4) if (px[i] > 0.5) n++;
+        cambios[0] += n / (bw * bh); cambios[1]++;
+      }
     }
     tam.MAIN = [w, h];
     const fuentesTex = { MAIN: base };
@@ -673,6 +681,8 @@ fn T_${n}(p: vec2<i32>) -> vec4<f32> { return textureLoad(X_${n}, clamp(p, vec2<
     definir(nombre, nivel) { NIVELES[nombre] = nivel; },
     get soloCambios() { return soloCambios; },
     set soloCambios(v) { soloCambios = !!v; },
+    set medirCambios(v) { medirCambios = !!v; cambios = [0, 0]; },
+    get cambios() { return cambios[1] ? +(cambios[0] / cambios[1]).toFixed(3) : null; },
     suavizado,
     get motor() { return motor; },
     set motor(v) { motor = v === 'gl' ? 'gl' : 'gpu'; },
