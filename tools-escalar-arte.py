@@ -58,13 +58,18 @@ TARGET = 2.5          # texels por px de escenario despues de escalar (Retina a 
 MIN_DENSITY = 1.6     # solo se escala lo que se dibuja con menos texels que esto
 MIN_AREA = 1500       # px de escenario (p. ej. 40x40): lo mas chico no se nota
 MAX_FACTOR = 4.0
+MAX_TEXELS = 4e6      # tope por bitmap escalado (16 MB de textura)
 JPEG_QUALITY = 92
 STAGE_AREA = 960 * 720
 
 # SWF que se ven en cada escena (red del navegador al entrar y abrir cada una).
+# Perfil y la tienda estan en menu/library/popup; los iconos de jutsus, personajes, enemigos y el
+# fondo de combate son vectoriales (0 bitmaps).
+_LIB = [f'{SWF_DIR}/library/{n}.swf' for n in ('menu', 'library', 'popup', 'code_library', 'client_library')]
+_PANELES = [f'{SWF_DIR}/panels/{n}.swf' for n in ('Panel_New_Daily_Login', 'achievement', 'mission_complete',
+                                                   'reward_alert', 'mission_2')]
 ESCENAS = {
-    'aldea': ['ninja_saga.swf', f'{SWF_DIR}/maps/map_1.swf', f'{SWF_DIR}/library/menu.swf',
-              f'{SWF_DIR}/library/library.swf', f'{SWF_DIR}/library/code_library.swf'],
+    'aldea': ['ninja_saga.swf', f'{SWF_DIR}/maps/map_1.swf'] + _LIB + _PANELES,
 }
 
 # Bitmaps que salen peor escalados: se quedan como estan. El modelo convierte el grano fino (metal
@@ -83,6 +88,34 @@ EXCLUIDOS = {
     ('ninja_saga.swf', 1062): 'madera: pierde las vetas',
     ('ninja_saga.swf', 3052): 'madera: pierde las vetas',
     ('ninja_saga.swf', 3053): 'madera: pierde las vetas',
+    (f'{SWF_DIR}/library/library.swf', 38): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/library.swf', 46): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/library.swf', 2152): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/library.swf', 2173): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/library.swf', 2177): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/library.swf', 2178): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/library.swf', 2183): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/library.swf', 2187): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/library.swf', 2188): 'humo de tinta: el modelo lo vuelve manchas duras',
+    (f'{SWF_DIR}/library/menu.swf', 784): 'madera: pierde las vetas',
+    (f'{SWF_DIR}/library/menu.swf', 958): 'madera: pierde las vetas',
+    (f'{SWF_DIR}/library/menu.swf', 649): 'pergamino: pierde el grano del papel',
+    (f'{SWF_DIR}/library/popup.swf', 280): 'pergamino: pierde el grano del papel',
+    (f'{SWF_DIR}/library/library.swf', 828): 'rasca y gana: el modelo inventa letras',
+    (f'{SWF_DIR}/library/library.swf', 831): 'rasca y gana: el modelo inventa letras',
+    (f'{SWF_DIR}/library/menu.swf', 855): 'rasca y gana: el modelo inventa letras',
+    (f'{SWF_DIR}/library/menu.swf', 867): 'rasca y gana: el modelo inventa letras',
+    (f'{SWF_DIR}/panels/Panel_New_Daily_Login.swf', 46): 'fondo marmoleado: pierde la textura',
+    (f'{SWF_DIR}/panels/mission_complete.swf', 73): 'borra el patron de hexagonos del fondo',
+    (f'{SWF_DIR}/panels/mission_complete.swf', 82): 'borra el patron de hexagonos del fondo',
+    (f'{SWF_DIR}/panels/mission_complete.swf', 89): 'borra el patron de hexagonos del fondo',
+    (f'{SWF_DIR}/maps/map_1.swf', 5): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
+    (f'{SWF_DIR}/library/menu.swf', 885): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
+    (f'{SWF_DIR}/library/popup.swf', 17): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
+    (f'{SWF_DIR}/panels/mission_2.swf', 52): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
+    (f'{SWF_DIR}/panels/mission_complete.swf', 16): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
+    (f'{SWF_DIR}/panels/reward_alert.swf', 4): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
+    ('ninja_saga.swf', 724): 'patron de hexagonos con alfa de 0-3.5%: el modelo lo deforma',
 }
 
 
@@ -198,7 +231,7 @@ def candidate(entry):
 
 
 def factor_for(entry):
-    return min(MAX_FACTOR, TARGET / entry['densidad'])
+    return min(MAX_FACTOR, TARGET / entry['densidad'], (MAX_TEXELS / (entry['ancho'] * entry['alto'])) ** 0.5)
 
 
 def run_census(args, root, json_path=None):
@@ -430,6 +463,15 @@ def save_manifest(entries):
         handle.write('\n')
 
 
+def stored_ok(entry):
+    """El JPEG (y el alfa) guardados dan la etiqueta del manifiesto."""
+    try:
+        scaled_tag(entry)
+        return True
+    except (OSError, AssertionError):
+        return False
+
+
 def run_generate(args, root):
     import time
     entries = {(e['swf'], e['bitmap']): e for e in load_manifest()}
@@ -446,7 +488,7 @@ def run_generate(args, root):
     for entry in chosen:
         key = (entry['swf'], entry['id'])
         old = entries.get(key)
-        if old and old['original'] == entry['original'] and os.path.exists(os.path.join(OUT_DIR, old['jpeg'])):
+        if old and old['original'] == entry['original'] and stored_ok(old):
             continue
         path = os.path.join(root, entry['swf'])
         source = path + '.original' if os.path.exists(path + '.original') else path
@@ -466,7 +508,7 @@ def run_generate(args, root):
         new_w, new_h = max(1, round(width * factor)), max(1, round(height * factor))
         scaled, has_alpha = scale_bitmap(rgba, new_w, new_h)
         jpeg, alpha = encode(scaled, has_alpha)
-        name = entry['original'][:16]
+        name = f'{entry["original"][:16]}-{new_w}x{new_h}'
         with open(os.path.join(OUT_DIR, name + '.jpg'), 'wb') as handle:
             handle.write(jpeg)
         if alpha is not None:
