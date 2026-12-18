@@ -80,13 +80,14 @@
     salign: 'T',
     forceAlign: true,
     quality: calidad,
-    // wgpu sobre WebGL2 por defecto. WebGPU gasta menos (aldea a DPR 2, 4x en ambos: GPU 33.7 → 27.8 ms/frame,
-    // JS 9.6 → 5.3) pero solo admite MSAA 1x o 4x: con Bordes Medios (2x) dibuja sin suavizar y la nitidez
-    // afila los dientes, que se ve mucho peor. Para probarlo: ?renderer=webgpu (o localStorage 'ns-renderer').
+    // WebGPU por defecto (si el navegador no lo tiene, Ruffle cae solo a wgpu-webgl): ~45% menos JS por frame
+    // que wgpu-webgl y menos GPU. WebGPU solo admite MSAA 1x o 4x; con Bordes Medios dibuja a 1x y nitidez.js
+    // suaviza los bordes con FXAA (unos 0.3 ms de GPU), que en recortes 1:1 a DPR 2 queda como el MSAA 2x de
+    // WebGL. Ver informe ns3-costo. Para comparar: ?renderer=wgpu-webgl (o localStorage 'ns-renderer').
     preferredRenderer: (() => {
       let r = new URLSearchParams(location.search).get('renderer');
       try { r = r || localStorage.getItem('ns-renderer'); } catch (e) {}
-      return ['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r) ? r : 'wgpu-webgl';
+      return ['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r) ? r : 'webgpu';
     })(),
     // Las fuentes de dispositivo (Verdana, Tahoma, Arial) las dibuja el navegador en vez del sustituto de Ruffle.
     deviceFontRenderer: 'canvas',
@@ -129,6 +130,8 @@
   const nitidez = document.getElementById('nitidez');
   nitidez.value = leer('ns-nitidez') || 'normal';
   if (!nitidez.value) nitidez.value = 'normal';
+  // Bordes Medios con WebGPU = Ruffle a 1x + FXAA de nitidez.js. Con WebGL, Medios es MSAA 2x y no hace falta.
+  Nitidez.suavizado(calidad === 'medium' ? 'webgpu' : false);
   Nitidez.poner(nitidez.value);
   nitidez.onchange = () => {
     Nitidez.poner(nitidez.value);
@@ -174,12 +177,10 @@
   const muestras = [];
   let framesAntes = 0, desde = 0, bordesBajados = false, bordesWebgpu = false;
   setInterval(() => {
-    // WebGPU solo tiene MSAA 1x o 4x: Ruffle dibuja "Medios (2x)" a 1x. El selector lo dice tal cual y, si no
-    // está elegida, esconde la opción "low", que con WebGPU ya no baja el antialias.
+    // WebGPU solo tiene MSAA 1x o 4x: Ruffle dibuja "Medios" a 1x y los suaviza el FXAA de nitidez.js.
     if (Nitidez.webgpu && !bordesWebgpu) {
       bordesWebgpu = true;
-      bordes.options[1].textContent = 'Sin suavizar';
-      if (bordes.value !== 'low') bordes.options[2].hidden = true;
+      bordes.options[1].textContent = 'Medios (FXAA)';
     }
     const n = Nitidez.frames - framesAntes;
     framesAntes += n;
