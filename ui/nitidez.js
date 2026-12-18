@@ -1,6 +1,6 @@
 // Nitidez por posprocesado de la imagen de Ruffle.
 //
-// Ruffle dibuja cada frame en un canvas WebGL2 dentro de su shadow DOM, sin preserveDrawingBuffer.
+// Ruffle dibuja cada frame en un canvas WebGPU (o WebGL2) dentro de su shadow DOM, sin preserveDrawingBuffer.
 // Justo después de que Ruffle dibuja (mismo requestAnimationFrame, antes de que el navegador componga),
 // copiamos ese canvas a una textura de otro contexto WebGL2, le pasamos un filtro y pintamos el resultado
 // en un canvas propio colocado encima del de Ruffle. Ese canvas no recibe eventos (pointer-events: none),
@@ -10,10 +10,12 @@
 // setup.sh baja a vendor/anime4k/. Este archivo debe cargarse ANTES que ruffle.js.
 window.Nitidez = (() => {
   // --- 1. Saber cuándo dibujó Ruffle -------------------------------------------------------------
-  const contextos = new WeakMap(); // canvas -> contexto WebGL que creó la página
+  // Con WebGL, Ruffle dibuja con drawArrays/clear...; con WebGPU pide cada frame getCurrentTexture().
+  const contextos = new WeakMap(); // canvas -> contexto WebGL o WebGPU que creó la página
   const getContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (tipo, ...resto) {
     const ctx = getContext.call(this, tipo, ...resto);
+    if (ctx && this !== salida && tipo === 'webgpu' && !contextos.has(this)) contextos.set(this, ctx);
     if (ctx && this !== salida && /^webgl2?$/.test(tipo) && !contextos.has(this)) {
       contextos.set(this, ctx);
       for (const fn of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements', 'clear', 'blitFramebuffer']) {
@@ -23,6 +25,10 @@ window.Nitidez = (() => {
     }
     return ctx;
   };
+  if (window.GPUCanvasContext) {
+    const getCurrentTexture = GPUCanvasContext.prototype.getCurrentTexture;
+    GPUCanvasContext.prototype.getCurrentTexture = function () { this.nsDibujo = true; return getCurrentTexture.call(this); };
+  }
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = cb => raf(t => { try { cb(t); } finally { despuesDeFrame(); } });
 
