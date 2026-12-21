@@ -1,5 +1,5 @@
 diff --git a/server/chardata.js b/server/chardata.js
-index 90c9928..44848f9 100644
+index 90c9928..fa8bad5 100644
 --- a/server/chardata.js
 +++ b/server/chardata.js
 @@ -10,6 +10,7 @@ const fs = require('fs');
@@ -10,7 +10,17 @@ index 90c9928..44848f9 100644
  const TMP = DB + '.tmp';
  const BAK = DB + '.bak';
  
-@@ -254,7 +255,7 @@ function rapikanInventaris(c) {
+@@ -190,6 +191,9 @@ function createCharacter(args) {
+     created: Math.floor(Date.now() / 1000),
+   };
+   all[id] = c;
++  // El cliente sigue jugando con el personaje recién creado (tutorial, jutsu gratis, equipo) sin llamar
++  // a getCharacterById: si el activo siguiera siendo el anterior, todo eso se guardaría en él.
++  activeId = id;
+   save(all);
+   return c;
+ }
+@@ -254,7 +258,7 @@ function rapikanInventaris(c) {
    if (dibuang) {
      console.log('### inventaris: ' + dibuang + ' entri ganda dibuang');
      const all = load();
@@ -19,7 +29,7 @@ index 90c9928..44848f9 100644
      if (key) { all[key] = c; save(all); }
    }
  
-@@ -272,7 +273,13 @@ function migrasiInventaris(c) {
+@@ -272,7 +276,13 @@ function migrasiInventaris(c) {
    let pindah = 0;
    for (const e of c.items) {
      const k = kantongDari(String(e));
@@ -34,7 +44,7 @@ index 90c9928..44848f9 100644
        if (!Array.isArray(c[k.bag])) c[k.bag] = [];
        if (!c[k.bag].includes(k.num)) c[k.bag].push(k.num);
        pindah++;
-@@ -286,7 +293,7 @@ function migrasiInventaris(c) {
+@@ -286,7 +296,7 @@ function migrasiInventaris(c) {
      console.log('### inventaris dibersihkan: ' + pindah +
                  ' entri dipindah ke kantong yang benar');
      const all = load();
@@ -43,7 +53,7 @@ index 90c9928..44848f9 100644
      if (key) { all[key] = c; save(all); }
    }
    return c;
-@@ -570,7 +577,7 @@ function emptyRecord() {
+@@ -570,7 +580,7 @@ function emptyRecord() {
   * adanya), jadi cukup ditimpa. */
  function setElements(arr) {
    const all = load();
@@ -52,7 +62,7 @@ index 90c9928..44848f9 100644
    if (!key) return null;
    const c = all[key];
    c.elements = [0, 1, 2, 3, 4].map(i => Number(arr && arr[i]) || 0);
-@@ -583,12 +590,19 @@ function setElements(arr) {
+@@ -583,12 +593,19 @@ function setElements(arr) {
   * skillId datang sebagai "skill123" atau angka; disimpan sebagai angka. */
  function addSkill(skillId) {
    const all = load();
@@ -73,7 +83,7 @@ index 90c9928..44848f9 100644
    all[key] = c;
    save(all);
    return c;
-@@ -598,7 +612,7 @@ function addSkill(skillId) {
+@@ -598,7 +615,7 @@ function addSkill(skillId) {
   * Kebalikan addItem: buang dari kantong yang sesuai, tambahkan uangnya. */
  function removeItem(itemId, jumlah, kembaliGold) {
    const all = load();
@@ -82,7 +92,7 @@ index 90c9928..44848f9 100644
    if (!key) return null;
    const c = all[key];
  
-@@ -636,7 +650,7 @@ function removeItem(itemId, jumlah, kembaliGold) {
+@@ -636,7 +653,7 @@ function removeItem(itemId, jumlah, kembaliGold) {
   * disimpan sebagai String(...) apa adanya. */
  function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
    const all = load();
@@ -91,7 +101,7 @@ index 90c9928..44848f9 100644
    if (!key) return null;
    const c = all[key];
    c.equip = {
-@@ -647,8 +661,9 @@ function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
+@@ -647,8 +664,9 @@ function setEquip(weapon, bodySet, backItem, accessory, jutsu) {
      // Jutsu terpasang, disimpan sebagai id telanjang. Klien mengirim
      // ["skill13","skill16"] dan membacanya kembali lewat
      // character_equipped_skills yang di-split "," lalu di-int().
@@ -103,7 +113,7 @@ index 90c9928..44848f9 100644
        : ((c.equip && c.equip.jutsu) || []),
    };
    all[key] = c;
-@@ -681,7 +696,7 @@ function kantongDari(id) {
+@@ -681,7 +699,7 @@ function kantongDari(id) {
  
  function addItem(itemId, jumlah, hargaGold, hargaToken) {
    const all = load();
@@ -112,7 +122,7 @@ index 90c9928..44848f9 100644
    if (!key) return null;
    const c = all[key];
    const n = Math.max(1, Number(jumlah) || 1);
-@@ -1346,8 +1361,10 @@ function hitungRank(c) {
+@@ -1346,8 +1364,10 @@ function hitungRank(c) {
    if (semuaTuntas(m, EXAM_JOUNIN)) seharusnya = 4;      // JOUNIN
    if (semuaTuntas(m, EXAM_SPECIAL_JOUNIN) ||
        semuaTuntas(m, EXAM_SPECIAL_JOUNIN_EASY)) seharusnya = 6;   // SPECIAL_JOUNIN
@@ -125,7 +135,7 @@ index 90c9928..44848f9 100644
    return Math.max(sekarang, seharusnya);
  }
  
-@@ -2891,9 +2908,14 @@ function buildExtraData(c, sessionKey) {
+@@ -2891,9 +2911,14 @@ function buildExtraData(c, sessionKey) {
      requests:                                [],
      roulette_allowed:                        true,
      sakura_event: null,
