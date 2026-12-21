@@ -17,6 +17,10 @@ if [ ! -d upstream ]; then
   python3 tools-item-effects.py back530 add_hp_amount_present=20 add_cp_amount_present=20 add_dodge_random=25 effect_agility=80
   python3 tools-item-text.py 'Restores HP & CP by 5%. Increase purify chance by 5%.' 'Restores HP & CP by 20%. Increase dodge chance by 25%. Increase agility by 80.'
   python3 tools-item-amount.py wpn1691 burn 15
+  # Arma de Sam: +70% de crítico (5% base -> 75%).
+  python3 tools-item-effects.py wpn803 add_cp_amount_present=20 add_dodge_reduction=20 add_critical_chance=30
+  python3 tools-item-amount.py wpn803 add_critical_chance 70
+  python3 tools-item-text.py 'Increase 20% accuracy.<br>Restore 20% CP every turn.' 'Increase 20% accuracy.<br>Restore 20% CP every turn.<br>Increase critical chance by 70%.'
   python3 tools-item-text.py "Famed sword of the legendary hero 'Eagle'. Increases accuracy by 50%. Recovers 7% of the user's max HP & CP after receiving a buff. Burns 7% of the target's max HP on hit, for 1 turns." "Famed sword of the legendary hero 'Eagle'. Increases accuracy by 50%. Recovers 7% of the user's max HP & CP after receiving a buff. Burns 15% of the target's max HP on hit, for 1 turns."
 fi
 
