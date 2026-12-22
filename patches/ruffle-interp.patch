@@ -1,3 +1,27 @@
+diff --git a/core/src/avm1/globals/bitmap_filter.rs b/core/src/avm1/globals/bitmap_filter.rs
+index becf1cd4..9b643e93 100644
+--- a/core/src/avm1/globals/bitmap_filter.rs
++++ b/core/src/avm1/globals/bitmap_filter.rs
+@@ -143,6 +143,7 @@ pub fn filter_to_avm1<'gc>(activation: &mut Activation<'_, 'gc>, filter: Filter)
+             NativeObject::GradientGlowFilter(GradientFilter::from_filter(activation.gc(), filter)),
+             istr!("GradientGlowFilter"),
+         ),
++        Filter::LuzFilter(_) => unreachable!("LuzFilter solo lo pone el dibujo"),
+         Filter::ShaderFilter(_) => {
+             unreachable!(
+                 "There should be no way for a ShaderFilter to exist in AVM1-reachable world"
+diff --git a/core/src/avm2/filters.rs b/core/src/avm2/filters.rs
+index 2d58ea5d..6bbc57f8 100644
+--- a/core/src/avm2/filters.rs
++++ b/core/src/avm2/filters.rs
+@@ -194,6 +194,7 @@ impl FilterAvm2Ext for Filter {
+                 gradient_filter_to_avm2(activation, filter, gradientglowfilter)
+             }
+             Filter::ShaderFilter(filter) => shader_filter_to_avm2(activation, filter),
++            Filter::LuzFilter(_) => unreachable!("LuzFilter solo lo pone el dibujo"),
+         }
+     }
+ }
 diff --git a/core/src/bitmap/bitmap_data.rs b/core/src/bitmap/bitmap_data.rs
 index 851671aa..f2c1b388 100644
 --- a/core/src/bitmap/bitmap_data.rs
@@ -31,20 +55,48 @@ index 0bc7421e..08878b53 100644
          .renderer
          .render_offscreen(handle, commands, quality, dirty_region);
 diff --git a/core/src/display_object.rs b/core/src/display_object.rs
-index 24250068..39d8b58f 100644
+index 24250068..1b42c067 100644
 --- a/core/src/display_object.rs
 +++ b/core/src/display_object.rs
-@@ -112,6 +112,9 @@ pub struct BitmapCache {
+@@ -112,6 +112,12 @@ pub struct BitmapCache {
  
      /// Whether we warned that this bitmap was too large to be cached
      warned_for_oversize: bool,
 +
 +    /// Texturas ya filtradas de estados anteriores (ver `filter_memo`).
 +    memo: crate::filter_memo::Memo,
++
++    /// Ajuste de luz con el que se dibujó (ver `luz`): si cambia, hay que rehacer la caché.
++    luz: u32,
  }
  
  impl BitmapCache {
-@@ -268,8 +271,10 @@ pub struct DisplayObjectBase<'gc> {
+@@ -131,6 +137,7 @@ impl BitmapCache {
+             || self.source_width != source_width
+             || self.source_height != source_height
+             || self.bitmap.is_none()
++            || self.luz != crate::luz::epoca()
+     }
+ 
+     /// Clears any dirtiness and ensure there's an appropriately sized texture allocated
+@@ -153,6 +160,7 @@ impl BitmapCache {
+         self.source_width = source_width;
+         self.source_height = source_height;
+         self.draw_offset = draw_offset;
++        self.luz = crate::luz::epoca();
+         if let Some(current) = &mut self.bitmap
+             && current.width == actual_width
+             && current.height == actual_height
+@@ -259,6 +267,8 @@ pub enum RenderMask<'gc> {
+ #[repr(align(8))]
+ pub struct DisplayObjectBase<'gc> {
+     cell: RefCell<DisplayObjectBaseMut>,
++    #[collect(require_static)]
++    luz: crate::luz::Nodo,
+     parent: Lock<Option<DisplayObject<'gc>>>,
+     place_frame: Cell<u16>,
+     depth: Cell<Depth>,
+@@ -268,8 +278,10 @@ pub struct DisplayObjectBase<'gc> {
  
      // The transform of this display object.
      // (Split into several fields for easier access)
@@ -57,7 +109,26 @@ index 24250068..39d8b58f 100644
      perspective_projection: Cell<Option<PerspectiveProjection>>,
      tz: Cell<f64>,
  
-@@ -413,6 +418,26 @@ impl<'gc> DisplayObjectBase<'gc> {
+@@ -339,6 +351,7 @@ impl Default for DisplayObjectBase<'_> {
+                 blend_shader: None,
+                 cache: None,
+             }),
++            luz: Default::default(),
+             parent: Default::default(),
+             place_frame: Default::default(),
+             depth: Default::default(),
+@@ -368,6 +381,10 @@ impl Default for DisplayObjectBase<'_> {
+ }
+ 
+ impl<'gc> DisplayObjectBase<'gc> {
++    pub fn luz(&self) -> std::rc::Rc<crate::luz::Cache> {
++        self.luz.cache()
++    }
++
+     fn contains_flag(&self, flag: DisplayObjectFlags) -> bool {
+         self.flags.get().contains(flag)
+     }
+@@ -413,6 +430,26 @@ impl<'gc> DisplayObjectBase<'gc> {
          }
      }
  
@@ -84,7 +155,7 @@ index 24250068..39d8b58f 100644
      pub fn matrix(&self) -> Matrix {
          self.matrix.get()
      }
-@@ -733,6 +758,9 @@ impl<'gc> DisplayObjectBase<'gc> {
+@@ -733,6 +770,9 @@ impl<'gc> DisplayObjectBase<'gc> {
  
      fn set_visible(&self, value: bool) -> bool {
          let changed = self.visible() != value;
@@ -94,12 +165,14 @@ index 24250068..39d8b58f 100644
          self.set_flag(DisplayObjectFlags::VISIBLE, value);
          changed
      }
-@@ -976,7 +1004,11 @@ pub fn render_base<'gc>(
+@@ -976,7 +1016,13 @@ pub fn render_base<'gc>(
      }
  
      if options.apply_transform {
 -        let transform = this.base().transform(options.apply_matrix);
-+        let transform = if context.is_offscreen || !crate::interp::enabled() {
++        let transform = if (context.is_offscreen && !crate::interp::forzada())
++            || !crate::interp::enabled()
++        {
 +            this.base().transform(options.apply_matrix)
 +        } else {
 +            this.base().render_transform(options.apply_matrix)
@@ -107,7 +180,7 @@ index 24250068..39d8b58f 100644
          context.transform_stack.push(&transform);
      }
  
-@@ -1072,7 +1104,7 @@ pub fn render_base<'gc>(
+@@ -1072,7 +1118,7 @@ pub fn render_base<'gc>(
      };
  
      // We can't hold `cache` (which will hold `base`), so this is split up
@@ -116,7 +189,7 @@ index 24250068..39d8b58f 100644
          // In order to render an object to a texture, we need to draw its entire bounds.
          // Calculate the offset from tx/ty in order to accommodate any drawings that extend the bounds
          // negatively
-@@ -1106,12 +1138,64 @@ pub fn render_base<'gc>(
+@@ -1106,12 +1152,64 @@ pub fn render_base<'gc>(
                  stage: context.stage,
              };
              this.render_self(&mut offscreen_context);
@@ -187,7 +260,7 @@ index 24250068..39d8b58f 100644
          }
  
          // When rendering it back, ensure we're only keeping the translation - scale/rotation is within the image already
-@@ -1954,6 +2038,7 @@ pub trait TDisplayObject<'gc>:
+@@ -1954,6 +2052,7 @@ pub trait TDisplayObject<'gc>:
      #[no_dynamic]
      fn set_parent(self, context: &mut UpdateContext<'gc>, parent: Option<DisplayObject<'gc>>) {
          let had_parent = self.parent().is_some();
@@ -195,8 +268,40 @@ index 24250068..39d8b58f 100644
          let write = Gc::write(context.gc(), self.base());
          DisplayObjectBase::set_parent_ignoring_orphan_list(write, parent);
          let parent_removed = had_parent && parent.is_none();
+diff --git a/core/src/display_object/container.rs b/core/src/display_object/container.rs
+index 6e537637..a9865d5e 100644
+--- a/core/src/display_object/container.rs
++++ b/core/src/display_object/container.rs
+@@ -517,9 +517,26 @@ pub trait TDisplayObjectContainer<'gc>:
+     /// Renders the children of this container in render list order.
+     #[no_dynamic]
+     fn render_children(self, context: &mut RenderContext<'_, 'gc>) {
++        self.render_children_iter(context, self.iter_render_list());
++    }
++
++    /// Dibuja solo estos hijos (ver `luz`).
++    fn render_children_slice(
++        self,
++        context: &mut RenderContext<'_, 'gc>,
++        children: &[DisplayObject<'gc>],
++    ) {
++        self.render_children_iter(context, children.iter().copied());
++    }
++
++    fn render_children_iter(
++        self,
++        context: &mut RenderContext<'_, 'gc>,
++        children: impl Iterator<Item = DisplayObject<'gc>>,
++    ) {
+         let mut clip_depth = 0;
+         let mut clip_depth_stack: Vec<(Depth, DisplayObject<'_>)> = vec![];
+-        for child in self.iter_render_list() {
++        for child in children {
+             let depth = child.depth();
+ 
+             child.pre_render(context);
 diff --git a/core/src/display_object/movie_clip.rs b/core/src/display_object/movie_clip.rs
-index efde9c2d..7ea079db 100644
+index efde9c2d..d4854775 100644
 --- a/core/src/display_object/movie_clip.rs
 +++ b/core/src/display_object/movie_clip.rs
 @@ -1662,6 +1662,10 @@ impl<'gc> MovieClip<'gc> {
@@ -218,7 +323,18 @@ index efde9c2d..7ea079db 100644
                      prev_child.replace_with(context, id);
                      prev_child.apply_place_object(context, &params.place_object);
                      prev_child.set_place_frame(params.frame);
-@@ -4491,6 +4496,7 @@ impl<'gc, 'a> MovieClip<'gc> {
+@@ -2665,7 +2670,9 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
+         if let Some(drawing) = self.drawing() {
+             drawing.render(context);
+         }
+-        self.render_children(context);
++        if !crate::luz::render(self, context) {
++            self.render_children(context);
++        }
+     }
+ 
+     fn self_bounds(self, mode: BoundsMode) -> Rectangle<Twips> {
+@@ -4491,6 +4498,7 @@ impl<'gc, 'a> MovieClip<'gc> {
              }
              PlaceObjectAction::Replace(id) => {
                  if let Some(child) = self.child_by_depth(place_object.depth.into()) {
@@ -491,10 +607,10 @@ index 00000000..27f5c5e0
 +}
 diff --git a/core/src/interp.rs b/core/src/interp.rs
 new file mode 100644
-index 00000000..e09c926e
+index 00000000..6273eb5f
 --- /dev/null
 +++ b/core/src/interp.rs
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,248 @@
 +//! Interpolación de transformaciones entre ticks (prototipo ns3-interp).
 +//!
 +//! La lógica sigue corriendo a la tasa del SWF (p. ej. 24 ticks/s). Cada objeto guarda su matriz y
@@ -728,19 +844,394 @@ index 00000000..e09c926e
 +        }
 +    }
 +}
++
++thread_local! {
++    static FORZADA: Cell<bool> = const { Cell::new(false) };
++}
++
++/// Interpolar también dentro de `f`, aunque se dibuje fuera de pantalla (personajes con luz).
++pub fn con_interpolacion<R>(f: impl FnOnce() -> R) -> R {
++    let antes = FORZADA.with(|c| c.replace(true));
++    let r = f();
++    FORZADA.with(|c| c.set(antes));
++    r
++}
++pub fn forzada() -> bool {
++    FORZADA.with(|c| c.get())
++}
 diff --git a/core/src/lib.rs b/core/src/lib.rs
-index e2713e04..4bfa67b4 100644
+index e2713e04..bbf5b6c4 100644
 --- a/core/src/lib.rs
 +++ b/core/src/lib.rs
-@@ -30,6 +30,8 @@ mod frame_lifecycle;
+@@ -30,6 +30,9 @@ mod frame_lifecycle;
  pub mod fte;
  mod html;
  mod input;
 +pub mod interp;
++pub mod luz;
 +pub mod filter_memo;
  mod library;
  pub mod limits;
  pub mod loader;
+diff --git a/core/src/luz.rs b/core/src/luz.rs
+new file mode 100644
+index 00000000..a51a1d16
+--- /dev/null
++++ b/core/src/luz.rs
+@@ -0,0 +1,353 @@
++//! Luz de personajes (prototipo mod-luz).
++//!
++//! Los personajes del juego son clips con rellenos planos. Aquí se reconocen por la clase y la dirección
++//! del SWF que los define (sin tocar el cliente), se dibuja su cuerpo en una textura propia alineada a los
++//! píxeles de la pantalla y se le aplica `Filter::LuzFilter` (línea teñida, volumen, borde de luz y
++//! separación del fondo; ver render/wgpu/shaders/filter/luz.wgsl).
++//!
++//! Solo entra el cuerpo: la sombra del piso y los efectos de los jutsus se dibujan como siempre, porque
++//! vienen en el mismo clip pero ya traen su propia luz. En los clips con piezas con nombre (`head`,
++//! `upper_body`, ...) el cuerpo son esas piezas; en los demás (enemigos, mascotas), los hijos sin filtro
++//! ni mezcla.
++
++use crate::avm2::TObject as _;
++use crate::context::RenderContext;
++use crate::display_object::{
++    DisplayObject, MovieClip, TDisplayObject, TDisplayObjectContainer,
++};
++use ruffle_render::backend::BitmapCacheEntry;
++use ruffle_render::bitmap::{BitmapInfo, PixelSnapping};
++use ruffle_render::commands::{CommandHandler as _, CommandList};
++use ruffle_render::filters::{Filter, LUZ_HALO, LUZ_PARAMS, LuzFilter};
++use ruffle_render::matrix::Matrix;
++use ruffle_render::transform::{Transform, TransformStack};
++use std::cell::{Cell, OnceCell, RefCell};
++use std::rc::Rc;
++use swf::{Color, Rectangle, Twips};
++
++/// Lado máximo de la textura de un personaje. Uno mayor se dibuja sin luz.
++const MAX_LADO: i32 = 4096;
++/// Las texturas crecen en pasos de estos píxeles para no crear una por cada cambio de pose.
++const PASO: i32 = 64;
++
++#[derive(Clone, Copy, Default, PartialEq)]
++pub struct Config {
++    /// 0 = apagada.
++    pub nivel: u8,
++    pub params: [f32; LUZ_PARAMS],
++}
++
++impl Config {
++    /// Los dos niveles del prototipo. El significado de cada número está en luz.wgsl (`args.p`).
++    pub fn nivel(nivel: u8) -> Self {
++        #[rustfmt::skip]
++        let params = match nivel {
++            0 => [0.0; LUZ_PARAMS],
++            1 => [
++                0.85, 0.55, 2.0, 1.2,   0.55, 0.50, 0.50, 0.35,   1.08, 0.5, 1.1, 0.0,
++                1.0, 0.96, 0.86, 0.0,   0.64, 0.62, 0.78, 0.0,   -0.5, -0.86, 0.0, 0.0,
++            ],
++            _ => [
++                1.0, 0.8, 2.8, 2.0,     0.95, 0.95, 0.80, 0.5,    1.16, 0.8, 2.2, 0.0,
++                1.0, 0.95, 0.82, 0.0,   0.56, 0.54, 0.72, 0.0,   -0.5, -0.86, 0.0, 0.0,
++            ],
++        };
++        Self { nivel, params }
++    }
++}
++
++thread_local! {
++    static EPOCA: Cell<u32> = const { Cell::new(0) };
++    static CONFIG: Cell<Config> = Cell::new(Config::default());
++    /// Ya se está dibujando un personaje: lo de adentro no se ilumina dos veces.
++    static DENTRO: Cell<bool> = const { Cell::new(false) };
++    static DIBUJADOS: Cell<(u32, u32, u64)> = const { Cell::new((0, 0, 0)) };
++}
++
++pub fn set_config(config: Config) {
++    CONFIG.with(|c| {
++        if c.replace(config) != config {
++            EPOCA.with(|e| e.set(e.get().wrapping_add(1)));
++        }
++    });
++}
++
++/// Cambia cada vez que cambia el ajuste.
++pub fn epoca() -> u32 {
++    EPOCA.with(|e| e.get())
++}
++
++/// (personajes recalculados, reutilizados, píxeles recalculados) desde la última llamada.
++pub fn take_stats() -> (u32, u32, u64) {
++    DIBUJADOS.with(|d| d.replace((0, 0, 0)))
++}
++
++/// Estado por objeto: si es un personaje y su última textura.
++#[derive(Default)]
++pub struct Cache {
++    es: Cell<Option<bool>>,
++    textura: RefCell<Option<Textura>>,
++}
++
++/// Lo que guarda cada objeto: vacío salvo en los clips que pasan por `render`. Una copia empieza vacía.
++#[derive(Default)]
++pub struct Nodo(OnceCell<Rc<Cache>>);
++
++impl Nodo {
++    pub fn cache(&self) -> Rc<Cache> {
++        self.0.get_or_init(Default::default).clone()
++    }
++}
++
++impl Clone for Nodo {
++    fn clone(&self) -> Self {
++        Self::default()
++    }
++}
++
++struct Textura {
++    bitmap: BitmapInfo,
++    clave: Option<u64>,
++    /// Los comandos retienen formas y texturas: así su dirección (parte de la clave) no se recicla.
++    _comandos: CommandList,
++}
++
++/// ¿Es la raíz de un personaje? Se decide una vez por objeto.
++fn es_personaje(clip: MovieClip<'_>) -> Option<bool> {
++    let clase = clip.object2()?.instance_class().name().local_name().to_utf8_lossy().into_owned();
++    if clase == "StaticFullBody" || clase == "ActionBase" || clase == "Head" {
++        return Some(true);
++    }
++    // Ene_514 en enemies/ene_514.swf, Pet_198 en pets/pet_198.swf, Skill_758 en skills/skill_758.swf...
++    let movie = clip.movie();
++    let url = movie.url();
++    let url = url.split(['?', '#']).next().unwrap_or(url);
++    let mut partes = url.rsplit('/');
++    let archivo = partes.next().unwrap_or("");
++    let carpeta = partes.next().unwrap_or("");
++    let nombre = archivo.split('.').next().unwrap_or("");
++    let prefijo = ["Ene_", "Npc_", "Pet_", "Skill_"].iter().any(|p| clase.starts_with(p));
++    Some(match carpeta {
++        // Las misiones propias llevan copias (Ene_514 en ene_9514.swf): basta el prefijo.
++        "enemies" | "pets" | "npc" | "skills" => prefijo || clase.eq_ignore_ascii_case(nombre),
++        // Retratos de los diálogos. Cada misión nombra los suyos: esta lista es solo la del prototipo.
++        "mission" => clase == "yudai" || clase.starts_with("NPC_"),
++        _ => false,
++    })
++}
++
++const PIEZAS: [&str; 20] = [
++    "back", "back_hair", "right_upper_arm", "right_lower_arm", "right_hand", "right_shoe",
++    "right_upper_leg", "right_lower_leg", "left_shoe", "left_upper_leg", "left_lower_leg", "skirt",
++    "lower_body", "upper_body", "head", "left_upper_arm", "left_lower_arm", "left_hand", "weapon",
++    "handweapon",
++];
++
++fn nombre(d: DisplayObject<'_>) -> String {
++    d.name().map(|n| n.to_utf8_lossy().into_owned()).unwrap_or_default()
++}
++
++/// Rango [desde, hasta) de hijos que forman el cuerpo.
++fn cuerpo(hijos: &[DisplayObject<'_>]) -> Option<(usize, usize)> {
++    let nombres: Vec<String> = hijos.iter().map(|h| nombre(*h)).collect();
++    let con_piezas = nombres.iter().filter(|n| PIEZAS.contains(&n.as_str())).count() >= 4;
++    let es_cuerpo = |i: usize| {
++        let h = hijos[i];
++        if !h.visible() || h.clip_depth() > 0 {
++            return false;
++        }
++        if con_piezas {
++            return PIEZAS.contains(&nombres[i].as_str());
++        }
++        nombres[i] != "shadow"
++            && nombres[i] != "hitAreaMc"
++            && h.filters().is_empty()
++            && h.blend_mode() == ruffle_render::blend::ExtendedBlendMode::Normal
++    };
++    let mut desde = (0..hijos.len()).find(|&i| es_cuerpo(i))?;
++    let mut hasta = (0..hijos.len()).rfind(|&i| es_cuerpo(i))? + 1;
++    // Una máscara y lo que recorta van juntos.
++    loop {
++        let antes = (desde, hasta);
++        for (i, h) in hijos.iter().enumerate() {
++            if h.clip_depth() > 0 {
++                let fin = hijos.iter().rposition(|x| x.depth() <= h.clip_depth()).unwrap_or(i) + 1;
++                if i < hasta && fin > desde {
++                    desde = desde.min(i);
++                    hasta = hasta.max(fin);
++                }
++            }
++        }
++        if antes == (desde, hasta) {
++            return Some(antes);
++        }
++    }
++}
++
++/// Dibuja los hijos de `clip` con luz si es un personaje. Devuelve false si hay que dibujarlo como siempre.
++pub fn render<'gc>(clip: MovieClip<'gc>, context: &mut RenderContext<'_, 'gc>) -> bool {
++    let config = CONFIG.with(|c| c.get());
++    if config.nivel == 0
++        || DENTRO.with(|d| d.get())
++        || !context.use_bitmap_cache || context.commands.drawing_mask() {
++        return false;
++    }
++    let this: DisplayObject<'gc> = clip.into();
++    let cache = this.base().luz();
++    let es = match cache.es.get() {
++        Some(es) => es,
++        None => {
++            let Some(es) = es_personaje(clip) else { return false };
++            cache.es.set(Some(es));
++            es
++        }
++    };
++    if !es {
++        return false;
++    }
++
++    let hijos: Vec<DisplayObject<'gc>> = clip.iter_render_list().collect();
++    let Some((desde, hasta)) = cuerpo(&hijos) else { return false };
++
++    let t = context.transform_stack.transform();
++    let m = t.matrix;
++    let escala = (m.a * m.d - m.b * m.c).abs().sqrt();
++    if !(escala > 0.05) {
++        return false;
++    }
++    let vista = context.stage.view_matrix();
++    let mut limites = Rectangle::<Twips>::INVALID;
++    for h in &hijos[desde..hasta] {
++        if h.visible() && h.maskee().is_none() {
++            let mh = m * h.base().matrix();
++            limites = limites.union(&h.render_bounds_with_transform(&mh, true, &vista));
++        }
++    }
++    if !limites.is_valid() {
++        return false;
++    }
++    // Margen: halo de separación y piezas que la interpolación aún no movió.
++    let margen = (14.0 * escala).ceil() as i32 + 2;
++    let mut x0 = limites.x_min.to_pixels().floor() as i32 - margen;
++    let mut y0 = limites.y_min.to_pixels().floor() as i32 - margen;
++    let mut x1 = limites.x_max.to_pixels().ceil() as i32 + margen;
++    let mut y1 = limites.y_max.to_pixels().ceil() as i32 + margen;
++    if !context.is_offscreen {
++        let v = context.renderer.viewport_dimensions();
++        x0 = x0.max(-margen);
++        y0 = y0.max(-margen);
++        x1 = x1.min(v.width as i32 + margen);
++        y1 = y1.min(v.height as i32 + margen);
++    }
++    if x1 <= x0 || y1 <= y0 {
++        // Fuera de la pantalla: no hay nada que iluminar.
++        return false;
++    }
++    let ancho = (x1 - x0 + PASO - 1) / PASO * PASO;
++    let alto = (y1 - y0 + PASO - 1) / PASO * PASO;
++    if ancho > MAX_LADO || alto > MAX_LADO {
++        return false;
++    }
++    let (ox, oy) = (Twips::from_pixels_i32(x0), Twips::from_pixels_i32(y0));
++
++    clip.render_children_slice(context, &hijos[..desde]);
++
++    let mut pila = TransformStack::new();
++    pila.push(&Transform {
++        matrix: Matrix { tx: m.tx - ox, ty: m.ty - oy, ..m },
++        color_transform: Default::default(),
++        perspective_projection: t.perspective_projection,
++        tz: Default::default(),
++    });
++    let comandos = {
++        let mut fuera = RenderContext {
++            renderer: context.renderer,
++            commands: CommandList::new(),
++            cache_draws: context.cache_draws,
++            gc_context: context.gc_context,
++            library: context.library,
++            ui: context.ui,
++            transform_stack: &mut pila,
++            // Sin recorte contra la vista (las coordenadas ya no son las de la pantalla).
++            is_offscreen: true,
++            use_bitmap_cache: true,
++            stage: context.stage,
++        };
++        DENTRO.with(|d| d.set(true));
++        crate::interp::con_interpolacion(|| {
++            clip.render_children_slice(&mut fuera, &hijos[desde..hasta]);
++        });
++        DENTRO.with(|d| d.set(false));
++        fuera.commands
++    };
++
++    let mut params = config.params;
++    if context.is_offscreen {
++        // Un padre con filtro (el resplandor de quien ataca) tomaría el halo como parte del contorno.
++        params[LUZ_HALO] = 0.0;
++    }
++    let filtro = Filter::LuzFilter(LuzFilter { escala, params });
++    let clave = crate::filter_memo::key(
++        &comandos,
++        std::slice::from_ref(&filtro),
++        Color::from_rgba(0),
++        format_args!("luz{ancho}x{alto}"),
++    );
++    let mut textura = cache.textura.borrow_mut();
++    let igual = clave.is_some()
++        && textura.as_ref().is_some_and(|x| {
++            x.clave == clave && x.bitmap.width == ancho as u32 && x.bitmap.height == alto as u32
++        });
++    if !igual {
++        let libre = textura
++            .take()
++            .map(|x| x.bitmap)
++            .filter(|b| b.width == ancho as u32 && b.height == alto as u32);
++        let bitmap = match libre {
++            Some(b) => Some(b),
++            None => context
++                .renderer
++                .create_empty_texture(
++                    std::num::NonZero::new(ancho as u32).unwrap(),
++                    std::num::NonZero::new(alto as u32).unwrap(),
++                )
++                .ok()
++                .map(|handle| BitmapInfo { handle, width: ancho as u32, height: alto as u32 }),
++        };
++        let Some(bitmap) = bitmap else {
++            drop(textura);
++            clip.render_children_slice(context, &hijos[desde..]);
++            return true;
++        };
++        crate::filter_memo::bump(&bitmap.handle);
++        context.cache_draws.push(BitmapCacheEntry {
++            handle: bitmap.handle.clone(),
++            commands: comandos.clone(),
++            clear: Color::from_rgba(0),
++            filters: vec![filtro],
++        });
++        *textura = Some(Textura { bitmap, clave, _comandos: comandos });
++    }
++    DIBUJADOS.with(|d| {
++        let (n, r, px) = d.get();
++        d.set(if igual { (n, r + 1, px) } else { (n + 1, r, px + (ancho * alto) as u64) });
++    });
++    let bitmap = textura.as_ref().unwrap().bitmap.clone();
++    drop(textura);
++    let region = bitmap.full_region();
++    context.commands.render_bitmap(
++        bitmap.handle,
++        Transform {
++            matrix: Matrix { tx: ox, ty: oy, ..Default::default() },
++            color_transform: t.color_transform,
++            perspective_projection: t.perspective_projection,
++            tz: t.tz,
++        },
++        false,
++        PixelSnapping::Always,
++        region,
++    );
++
++    clip.render_children_slice(context, &hijos[hasta..]);
++    true
++}
 diff --git a/core/src/player.rs b/core/src/player.rs
 index 5566a440..610350d7 100644
 --- a/core/src/player.rs
@@ -775,8 +1266,539 @@ index 5566a440..610350d7 100644
      #[instrument(level = "debug", skip_all)]
      pub fn render(&mut self) {
          let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
+diff --git a/render/src/filters.rs b/render/src/filters.rs
+index 30145e8d..19e60675 100644
+--- a/render/src/filters.rs
++++ b/render/src/filters.rs
+@@ -16,6 +16,20 @@ pub enum Filter {
+     GradientBevelFilter(swf::GradientFilter),
+     GradientGlowFilter(swf::GradientFilter),
+     ShaderFilter(ShaderFilter<'static>),
++    /// Luz de personajes: no existe en Flash, lo pone `ruffle_core::luz`.
++    LuzFilter(LuzFilter),
++}
++
++pub const LUZ_PARAMS: usize = 24;
++/// Posición en `params` de la fuerza del halo que separa del fondo.
++pub const LUZ_HALO: usize = 7;
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct LuzFilter {
++    /// Píxeles de pantalla por unidad del dibujo del personaje.
++    pub escala: f32,
++    /// Ver `render/wgpu/shaders/filter/luz.wgsl`.
++    pub params: [f32; LUZ_PARAMS],
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -70,6 +84,7 @@ impl Filter {
+             Filter::GradientBevelFilter(_) => "Gradient Bevel",
+             Filter::GradientGlowFilter(_) => "Gradient Glow",
+             Filter::ShaderFilter(_) => "Shader",
++            Filter::LuzFilter(_) => "Luz",
+         }
+     }
+ 
+diff --git a/render/wgpu/shaders/filter/luz.wgsl b/render/wgpu/shaders/filter/luz.wgsl
+new file mode 100644
+index 00000000..4f006ffa
+--- /dev/null
++++ b/render/wgpu/shaders/filter/luz.wgsl
+@@ -0,0 +1,195 @@
++// Luz de personajes. Entra el dibujo plano de un personaje (alfa premultiplicado) y sale con volumen.
++//
++//   preparar    color sin las líneas negras; el alfa dice cuánto relleno (no línea) hay
++//   desenfocar  gaussiana separable; da el color vecino y la "altura" de cada pieza (baja en las líneas)
++//   silueta     alfa del personaje entero, a menos resolución, para el volumen grande y el halo
++//   luz         junta todo: tiñe y adelgaza la línea, sombrea, pone el borde de luz y separa del fondo
++
++struct Args {
++    texel: vec2<f32>,
++    dir: vec2<f32>,
++    escala: f32,
++    reduccion: f32,
++    pad: vec2<f32>,
++    p: array<vec4<f32>, 6>,
++}
++
++@group(0) @binding(0) var t0: texture_2d<f32>;
++@group(0) @binding(1) var s: sampler;
++@group(0) @binding(2) var<uniform> args: Args;
++@group(0) @binding(3) var fina: texture_2d<f32>;
++@group(0) @binding(4) var gruesa: texture_2d<f32>;
++
++fn oscuro(c: vec4<f32>) -> f32 {
++    let m = max(c.r, max(c.g, c.b)) / max(c.a, 0.001);
++    return 1.0 - smoothstep(0.12, 0.36, m);
++}
++
++fn oscuro_px(uv: vec2<f32>) -> f32 {
++    let c = textureSampleLevel(t0, s, uv, 0.0);
++    return oscuro(c) * c.a;
++}
++
++// 1 si el punto está dentro de una zona negra ancha (pelo, ropa), 0 si lo negro es una línea.
++fn zona_negra(uv: vec2<f32>) -> f32 {
++    let u = args.texel * args.escala * 2.4;
++    let v = u * 0.707;
++    let n = oscuro_px(uv + vec2(u.x, 0.0)) + oscuro_px(uv - vec2(u.x, 0.0)) + oscuro_px(uv + vec2(0.0, u.y))
++        + oscuro_px(uv - vec2(0.0, u.y)) + oscuro_px(uv + v) + oscuro_px(uv - v)
++        + oscuro_px(uv + vec2(v.x, -v.y)) + oscuro_px(uv + vec2(-v.x, v.y));
++    return smoothstep(3.2, 5.6, n);
++}
++
++fn relleno(uv: vec2<f32>, zona: f32) -> vec4<f32> {
++    let c = textureSampleLevel(t0, s, uv, 0.0);
++    let w = c.a * (1.0 - oscuro(c) * (1.0 - zona));
++    return vec4<f32>(c.rgb / max(c.a, 0.001) * w, w);
++}
++
++@fragment
++fn preparar(in: filter__VertexOutput) -> @location(0) vec4<f32> {
++    let d = args.texel * args.reduccion * 0.25;
++    let z = zona_negra(in.uv);
++    return (relleno(in.uv + vec2(-d.x, -d.y), z) + relleno(in.uv + vec2(d.x, -d.y), z)
++        + relleno(in.uv + vec2(-d.x, d.y), z) + relleno(in.uv + vec2(d.x, d.y), z)) * 0.25;
++}
++
++@fragment
++fn silueta(in: filter__VertexOutput) -> @location(0) vec4<f32> {
++    let d = args.texel * args.reduccion * 0.25;
++    let a = textureSampleLevel(t0, s, in.uv + vec2(-d.x, -d.y), 0.0).a
++        + textureSampleLevel(t0, s, in.uv + vec2(d.x, -d.y), 0.0).a
++        + textureSampleLevel(t0, s, in.uv + vec2(-d.x, d.y), 0.0).a
++        + textureSampleLevel(t0, s, in.uv + vec2(d.x, d.y), 0.0).a;
++    let f = textureSampleLevel(fina, s, in.uv, 0.0);
++    return vec4<f32>(f.a, dot(f.rgb, vec3(0.3, 0.59, 0.11)), 0.0, a * 0.25);
++}
++
++@fragment
++fn desenfocar(in: filter__VertexOutput) -> @location(0) vec4<f32> {
++    let d = args.dir * args.texel;
++    // 9 muestras (gaussiana, sigma ~2) en 5 lecturas con filtro lineal.
++    var c = textureSampleLevel(t0, s, in.uv, 0.0) * 0.204;
++    c += (textureSampleLevel(t0, s, in.uv + d * 1.407, 0.0) + textureSampleLevel(t0, s, in.uv - d * 1.407, 0.0)) * 0.304;
++    c += (textureSampleLevel(t0, s, in.uv + d * 3.294, 0.0) + textureSampleLevel(t0, s, in.uv - d * 3.294, 0.0)) * 0.094;
++    return c;
++}
++
++fn es_piel(c: vec3<f32>) -> f32 {
++    let mx = max(c.r, max(c.g, c.b));
++    let sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 0.001);
++    let gr = c.g / max(c.r, 0.001);
++    return step(c.b, c.g) * step(c.g, c.r) * smoothstep(0.55, 0.7, mx)
++        * smoothstep(0.12, 0.2, sat) * (1.0 - smoothstep(0.5, 0.62, sat))
++        * smoothstep(0.6, 0.68, gr) * (1.0 - smoothstep(0.88, 0.94, gr));
++}
++fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3(0.299, 0.587, 0.114)); }
++fn saturar(c: vec3<f32>, k: f32) -> vec3<f32> { return max(mix(vec3(lum(c)), c, k), vec3(0.0)); }
++
++@fragment
++fn luz(in: filter__VertexOutput) -> @location(0) vec4<f32> {
++    let uv = in.uv;
++    let u = args.texel * args.escala; // una unidad del dibujo, en uv
++    let k_linea = args.p[0].x;   // cuánto se tiñe la línea (0 = negra)
++    let k_fino = args.p[0].y;    // cuánto se adelgaza por dentro
++    let k_pieza = args.p[0].z;   // volumen por pieza
++    let k_cuerpo = args.p[0].w;  // volumen de la silueta
++    let k_sombra = args.p[1].x;
++    let k_luz = args.p[1].y;
++    let k_borde = args.p[1].z;   // luz de borde
++    let k_halo = args.p[1].w;    // separación del fondo
++    let k_sat = args.p[2].x;
++    let k_metal = args.p[2].y;
++    let k_bulto = args.p[2].z;   // volumen del cuerpo entero (a 9 y 24 unidades)
++    let c_luz = args.p[3].rgb;
++    let c_amb = args.p[4].rgb;
++    let L = normalize(args.p[5].xy); // hacia la luz, y hacia abajo
++
++    let c0 = textureSampleLevel(t0, s, uv, 0.0);
++    let f = textureSampleLevel(fina, s, uv, 0.0);
++    let g = textureSampleLevel(gruesa, s, uv, 0.0);
++    let halo = clamp(g.a * 1.5, 0.0, 1.0) * k_halo * (1.0 - c0.a);
++    if (c0.a < 0.004) {
++        return vec4<f32>(c_amb * 0.12 * halo, halo);
++    }
++    let c = c0.rgb / c0.a;
++
++    // --- línea ---
++    let vecino = f.rgb / max(f.a, 0.02);
++    let osc = oscuro(c0);
++    let zona = zona_negra(uv);
++    let linea = osc * (1.0 - zona);
++    let r = 0.75;
++    let dn = (oscuro_en(uv + vec2(u.x, 0.0) * r) + oscuro_en(uv - vec2(u.x, 0.0) * r)
++        + oscuro_en(uv + vec2(0.0, u.y) * r) + oscuro_en(uv - vec2(0.0, u.y) * r)) * 0.25;
++    // Los rasgos de la cara son líneas sobre piel: ahí casi no se adelgaza ni se aclara.
++    let p_vecino = es_piel(vecino);
++    let centro = mix(1.0, smoothstep(0.30, 0.85, dn), k_fino * (1.0 - 0.8 * p_vecino));
++    // El contorno exterior queda más oscuro que las líneas de adentro, para que se lea sobre el fondo.
++    let a_min = min(min(textureSampleLevel(t0, s, uv + vec2(u.x, 0.0) * 1.3, 0.0).a, textureSampleLevel(t0, s, uv - vec2(u.x, 0.0) * 1.3, 0.0).a),
++        min(textureSampleLevel(t0, s, uv + vec2(0.0, u.y) * 1.3, 0.0).a, textureSampleLevel(t0, s, uv - vec2(0.0, u.y) * 1.3, 0.0).a));
++    let fuerza_tinta = mix(0.24, 0.40, a_min) * (1.0 - 0.35 * p_vecino);
++    let tinta = saturar(vecino, 1.35) * fuerza_tinta * mix(vec3(1.0), c_amb * 1.2, 0.35);
++    var base = mix(c, vecino, linea * (1.0 - centro));
++    base = mix(base, max(tinta, c * 0.6), linea * centro * k_linea);
++    let es_linea = linea * centro;
++
++    // --- material por color ---
++    let mx = max(base.r, max(base.g, base.b));
++    let mn = min(base.r, min(base.g, base.b));
++    let sat = (mx - mn) / max(mx, 0.001);
++    let piel = es_piel(base);
++    let metal = (1.0 - smoothstep(0.08, 0.2, sat)) * smoothstep(0.3, 0.45, mx) * (1.0 - smoothstep(0.86, 0.97, mx));
++
++    // --- volumen: la normal sale de la pendiente de las alturas desenfocadas ---
++    let e1 = u * 1.5;
++    let e2 = u * 4.0;
++    let n1 = vec2(textureSampleLevel(fina, s, uv - vec2(e1.x, 0.0), 0.0).a - textureSampleLevel(fina, s, uv + vec2(e1.x, 0.0), 0.0).a,
++        textureSampleLevel(fina, s, uv - vec2(0.0, e1.y), 0.0).a - textureSampleLevel(fina, s, uv + vec2(0.0, e1.y), 0.0).a);
++    let n2 = vec2(textureSampleLevel(gruesa, s, uv - vec2(e2.x, 0.0), 0.0).a - textureSampleLevel(gruesa, s, uv + vec2(e2.x, 0.0), 0.0).a,
++        textureSampleLevel(gruesa, s, uv - vec2(0.0, e2.y), 0.0).a - textureSampleLevel(gruesa, s, uv + vec2(0.0, e2.y), 0.0).a);
++    let n = -(n1 * k_pieza + n2 * k_cuerpo);
++    // Pendiente positiva = la superficie mira hacia -grad; con altura decreciente hacia la luz, mira a la luz.
++    let v = dot(-n, L);
++    // Volumen del cuerpo entero: cuánto personaje hay hacia la luz y cuánto al lado contrario.
++    let oc = (textureSampleLevel(gruesa, s, uv - L * u * 9.0, 0.0).a - textureSampleLevel(gruesa, s, uv + L * u * 9.0, 0.0).a) * 0.6
++        + (textureSampleLevel(gruesa, s, uv - L * u * 24.0, 0.0).a - textureSampleLevel(gruesa, s, uv + L * u * 24.0, 0.0).a) * 0.4;
++    let vt = v + oc * k_bulto;
++    let ilum = clamp(vt / (1.0 + abs(vt)), -1.0, 1.0);
++
++    // A tamaño chico (combate) el detalle fino se pierde: el volumen grande tiene que hablar más.
++    let chico = 1.0 + 0.25 * (1.0 - smoothstep(1.0, 2.2, args.escala));
++    let sombra = min(smoothstep(0.04, 0.52, -ilum) * k_sombra * chico, 1.0);
++    let clara = min(smoothstep(0.08, 0.55, ilum) * k_luz * chico, 1.0);
++
++    // Sombra con el color del ambiente; en la piel, cálida.
++    let t_sombra = mix(c_amb, vec3(0.90, 0.60, 0.52), piel * 0.9);
++    var o = saturar(base, k_sat);
++    // Los tonos cálidos no se multiplican por un azul (el amarillo saldría verdoso): se cargan de sí mismos,
++    // así el amarillo cae a naranja y el rojo a granate.
++    let calido = smoothstep(0.05, 0.4, o.r - o.b) * (1.0 - piel);
++    let en_sombra = mix(o * t_sombra, o * (o * 0.42 + 0.38) * vec3(1.0, 0.94, 0.95), calido);
++    o = mix(o, en_sombra, sombra * (1.0 - 0.5 * es_linea) * (1.0 - 0.35 * piel));
++    let brillo = clara * mix(1.0, 1.0 + k_metal, metal) * (1.0 - es_linea);
++    // Luz: aclara hacia el color de la luz conservando el tono del relleno.
++    let hacia = mix(o * 1.4 + 0.07 * c_luz, c_luz, 0.22 + 0.3 * metal);
++    o = mix(o, min(hacia, vec3(1.0)), brillo * 0.6 * (1.0 - 0.55 * zona * osc));
++    o += c_amb * 0.16 * brillo * zona * osc;
++
++    // --- luz de borde: el contorno del lado de la luz (lo que hay hacia la luz ya es vacío) ---
++    let a1 = textureSampleLevel(t0, s, uv + L * u * 2.6, 0.0).a;
++    let a2 = textureSampleLevel(t0, s, uv + L * u * 1.2, 0.0).a;
++    let borde = (1.0 - (a1 * 0.6 + a2 * 0.4)) * smoothstep(0.75, 1.0, c0.a) * k_borde * (1.0 - 0.85 * es_linea)
++        * mix(0.35, 1.0, smoothstep(0.1, 0.5, max(base.r, max(base.g, base.b))));
++    o = mix(o, mix(saturar(max(vecino, o), 1.1) * 1.15, c_luz, 0.45), borde);
++
++    // Lo translúcido (velos, sombras dibujadas) conserva su color.
++    o = mix(c, o, smoothstep(0.35, 0.9, max(c0.a, g.a)));
++    let rgb = clamp(o, vec3(0.0), vec3(1.0)) * c0.a + c_amb * 0.12 * halo;
++    return vec4<f32>(rgb, c0.a + halo);
++}
++
++fn oscuro_en(uv: vec2<f32>) -> f32 {
++    let c = textureSampleLevel(t0, s, uv, 0.0);
++    return mix(1.0, oscuro(c), c.a);
++}
+diff --git a/render/wgpu/src/filters.rs b/render/wgpu/src/filters.rs
+index ecd34ce5..015611c7 100644
+--- a/render/wgpu/src/filters.rs
++++ b/render/wgpu/src/filters.rs
+@@ -4,6 +4,7 @@ mod color_matrix;
+ mod displacement_map;
+ mod drop_shadow;
+ mod glow;
++mod luz;
+ mod shader;
+ 
+ use std::collections::HashSet;
+@@ -17,6 +18,7 @@ use crate::filters::color_matrix::ColorMatrixFilter;
+ use crate::filters::displacement_map::DisplacementMapFilter;
+ use crate::filters::drop_shadow::DropShadowFilter;
+ use crate::filters::glow::GlowFilter;
++use crate::filters::luz::LuzFilter;
+ use crate::filters::shader::ShaderFilter;
+ use crate::surface::target::CommandTarget;
+ use bytemuck::{Pod, Zeroable};
+@@ -192,6 +194,7 @@ pub struct Filters {
+     pub glow: GlowFilter,
+     pub bevel: BevelFilter,
+     pub displacement_map: DisplacementMapFilter,
++    pub luz: LuzFilter,
+ }
+ 
+ impl Filters {
+@@ -203,6 +206,7 @@ impl Filters {
+             glow: GlowFilter::new(device),
+             bevel: BevelFilter::new(device),
+             displacement_map: DisplacementMapFilter::new(device),
++            luz: LuzFilter::new(),
+         }
+     }
+ 
+@@ -239,6 +243,14 @@ impl Filters {
+                 &source,
+                 shader,
+             )),
++            Filter::LuzFilter(filter) => Some(descriptors.filters.luz.apply(
++                descriptors,
++                texture_pool,
++                draw_encoder,
++                staging_belt,
++                &source,
++                &filter,
++            )),
+             Filter::GlowFilter(filter) => Some(descriptors.filters.glow.apply(
+                 descriptors,
+                 texture_pool,
+@@ -290,6 +302,7 @@ impl Filters {
+                     | Filter::DropShadowFilter(_)
+                     | Filter::BevelFilter(_)
+                     | Filter::DisplacementMapFilter(_)
++                    | Filter::LuzFilter(_)
+                     | Filter::ShaderFilter(_) => unreachable!(),
+                 };
+                 // Only warn once per filter type
+diff --git a/render/wgpu/src/filters/luz.rs b/render/wgpu/src/filters/luz.rs
+new file mode 100644
+index 00000000..d0513ce1
+--- /dev/null
++++ b/render/wgpu/src/filters/luz.rs
+@@ -0,0 +1,232 @@
++//! Luz de personajes (prototipo mod-luz). Ver `shaders/filter/luz.wgsl` y `ruffle_core::luz`.
++
++use crate::backend::RenderTargetMode;
++use crate::buffer_pool::TexturePool;
++use crate::descriptors::Descriptors;
++use crate::filters::{FilterSource, VERTEX_BUFFERS_DESCRIPTION_FILTERS};
++use crate::surface::target::CommandTarget;
++use bytemuck::{Pod, Zeroable};
++use ruffle_render::filters::{LUZ_PARAMS, LuzFilter as LuzFilterArgs};
++use ruffle_render::shader_source::SHADER_FILTER_COMMON;
++use std::sync::OnceLock;
++use wgpu::util::StagingBelt;
++
++#[repr(C)]
++#[derive(Copy, Clone, Debug, Pod, Zeroable)]
++struct LuzUniform {
++    /// Tamaño de un texel de `t0` en uv.
++    texel: [f32; 2],
++    dir: [f32; 2],
++    escala: f32,
++    /// Texeles de `t0` por texel del destino.
++    reduccion: f32,
++    _pad: [f32; 2],
++    params: [f32; LUZ_PARAMS],
++}
++
++struct Tuberias {
++    grupo: wgpu::BindGroupLayout,
++    preparar: wgpu::RenderPipeline,
++    silueta: wgpu::RenderPipeline,
++    desenfocar: wgpu::RenderPipeline,
++    luz: wgpu::RenderPipeline,
++    uniforme: wgpu::Buffer,
++}
++
++pub struct LuzFilter {
++    tuberias: OnceLock<Tuberias>,
++}
++
++const TAM_UNIFORME: u64 = std::mem::size_of::<LuzUniform>() as u64;
++
++impl Tuberias {
++    fn new(device: &wgpu::Device) -> Self {
++        let textura = |binding| wgpu::BindGroupLayoutEntry {
++            binding,
++            visibility: wgpu::ShaderStages::FRAGMENT,
++            ty: wgpu::BindingType::Texture {
++                multisampled: false,
++                sample_type: wgpu::TextureSampleType::Float { filterable: true },
++                view_dimension: wgpu::TextureViewDimension::D2,
++            },
++            count: None,
++        };
++        let grupo = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++            label: create_debug_label!("Luz binds").as_deref(),
++            entries: &[
++                textura(0),
++                wgpu::BindGroupLayoutEntry {
++                    binding: 1,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
++                    count: None,
++                },
++                wgpu::BindGroupLayoutEntry {
++                    binding: 2,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Buffer {
++                        ty: wgpu::BufferBindingType::Uniform,
++                        has_dynamic_offset: false,
++                        min_binding_size: wgpu::BufferSize::new(TAM_UNIFORME),
++                    },
++                    count: None,
++                },
++                textura(3),
++                textura(4),
++            ],
++        });
++        let disposicion = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
++            label: None,
++            bind_group_layouts: &[Some(&grupo)],
++            immediate_size: 0,
++        });
++        let fuente = include_str!("../../shaders/filter/luz.wgsl");
++        let modulo = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++            label: create_debug_label!("Shader filter/luz.wgsl").as_deref(),
++            source: wgpu::ShaderSource::Wgsl(format!("{SHADER_FILTER_COMMON}\n{fuente}").into()),
++        });
++        let tuberia = |entrada: &str| {
++            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++                label: create_debug_label!("Luz ({entrada})").as_deref(),
++                layout: Some(&disposicion),
++                vertex: wgpu::VertexState {
++                    module: &modulo,
++                    entry_point: Some("filter__vertex_entry_point"),
++                    buffers: &VERTEX_BUFFERS_DESCRIPTION_FILTERS,
++                    compilation_options: Default::default(),
++                },
++                primitive: wgpu::PrimitiveState::default(),
++                depth_stencil: None,
++                multisample: wgpu::MultisampleState::default(),
++                fragment: Some(wgpu::FragmentState {
++                    module: &modulo,
++                    entry_point: Some(entrada),
++                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
++                    compilation_options: Default::default(),
++                }),
++                multiview_mask: None,
++                cache: None,
++            })
++        };
++        Self {
++            preparar: tuberia("preparar"),
++            silueta: tuberia("silueta"),
++            desenfocar: tuberia("desenfocar"),
++            luz: tuberia("luz"),
++            uniforme: device.create_buffer(&wgpu::BufferDescriptor {
++                label: None,
++                size: TAM_UNIFORME,
++                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
++                mapped_at_creation: false,
++            }),
++            grupo,
++        }
++    }
++}
++
++impl LuzFilter {
++    pub fn new() -> Self {
++        Self { tuberias: OnceLock::new() }
++    }
++
++    pub fn apply(
++        &self,
++        descriptors: &Descriptors,
++        texture_pool: &mut TexturePool,
++        encoder: &mut wgpu::CommandEncoder,
++        staging_belt: &mut StagingBelt,
++        source: &FilterSource,
++        filter: &LuzFilterArgs,
++    ) -> CommandTarget {
++        let t = self.tuberias.get_or_init(|| Tuberias::new(&descriptors.device));
++        let (w, h) = source.size;
++        // `fina` va a ~1 texel por unidad del dibujo y `gruesa` a un tercio: los radios de desenfoque son
++        // los mismos en unidades del personaje a cualquier tamaño de pantalla.
++        let r1 = filter.escala.round().clamp(1.0, 4.0) as u32;
++        let r2 = r1 * 3;
++        let mut pasada = |tuberia: &wgpu::RenderPipeline,
++                          nombre: &str,
++                          tam: (u32, u32),
++                          t0: &wgpu::TextureView,
++                          tam0: (u32, u32),
++                          t1: &wgpu::TextureView,
++                          t2: &wgpu::TextureView,
++                          dir: [f32; 2]| {
++            let destino = CommandTarget::new(
++                descriptors,
++                texture_pool,
++                wgpu::Extent3d { width: tam.0, height: tam.1, depth_or_array_layers: 1 },
++                wgpu::TextureFormat::Rgba8Unorm,
++                1,
++                RenderTargetMode::FreshWithColor(wgpu::Color::TRANSPARENT),
++                encoder,
++            );
++            staging_belt
++                .write_buffer(encoder, &t.uniforme, 0, wgpu::BufferSize::new(TAM_UNIFORME).unwrap())
++                .copy_from_slice(bytemuck::bytes_of(&LuzUniform {
++                    texel: [1.0 / tam0.0 as f32, 1.0 / tam0.1 as f32],
++                    dir,
++                    escala: filter.escala,
++                    reduccion: tam0.0 as f32 / tam.0 as f32,
++                    _pad: [0.0; 2],
++                    params: filter.params,
++                }));
++            let grupo = descriptors.device.create_bind_group(&wgpu::BindGroupDescriptor {
++                label: create_debug_label!("Luz group").as_deref(),
++                layout: &t.grupo,
++                entries: &[
++                    wgpu::BindGroupEntry {
++                        binding: 0,
++                        resource: wgpu::BindingResource::TextureView(t0),
++                    },
++                    wgpu::BindGroupEntry {
++                        binding: 1,
++                        resource: wgpu::BindingResource::Sampler(
++                            descriptors.bitmap_samplers.get_sampler(false, true),
++                        ),
++                    },
++                    wgpu::BindGroupEntry { binding: 2, resource: t.uniforme.as_entire_binding() },
++                    wgpu::BindGroupEntry {
++                        binding: 3,
++                        resource: wgpu::BindingResource::TextureView(t1),
++                    },
++                    wgpu::BindGroupEntry {
++                        binding: 4,
++                        resource: wgpu::BindingResource::TextureView(t2),
++                    },
++                ],
++            });
++            {
++                let mut pase = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                    label: create_debug_label!("Luz {nombre}").as_deref(),
++                    color_attachments: &[destino.color_attachments()],
++                    ..Default::default()
++                });
++                pase.set_pipeline(tuberia);
++                pase.set_bind_group(0, &grupo, &[]);
++                pase.set_vertex_buffer(
++                    0,
++                    descriptors.quad.vertex_buffer.slice(descriptors.quad.vertices_filter.clone()),
++                );
++                pase.set_index_buffer(
++                    descriptors.quad.index_buffer.slice(..),
++                    wgpu::IndexFormat::Uint32,
++                );
++                pase.draw_indexed(descriptors.quad.indices_quad.clone(), 0, 0..1);
++            }
++            let _ = nombre;
++            destino
++        };
++        let fuente = source.texture.create_view(&Default::default());
++        let f = &fuente;
++        let s1 = (w.div_ceil(r1), h.div_ceil(r1));
++        let s2 = (w.div_ceil(r2), h.div_ceil(r2));
++        let a = pasada(&t.preparar, "preparar", s1, f, (w, h), f, f, [0.0; 2]);
++        let b = pasada(&t.desenfocar, "fina x", s1, a.color_view(), s1, f, f, [1.0, 0.0]);
++        let fina = pasada(&t.desenfocar, "fina y", s1, b.color_view(), s1, f, f, [0.0, 1.0]);
++        let c = pasada(&t.silueta, "silueta", s2, f, (w, h), fina.color_view(), f, [0.0; 2]);
++        let d = pasada(&t.desenfocar, "gruesa x", s2, c.color_view(), s2, f, f, [1.0, 0.0]);
++        let gruesa = pasada(&t.desenfocar, "gruesa y", s2, d.color_view(), s2, f, f, [0.0, 1.0]);
++        pasada(&t.luz, "luz", (w, h), f, (w, h), fina.color_view(), gruesa.color_view(), [0.0; 2])
++    }
++}
 diff --git a/web/src/lib.rs b/web/src/lib.rs
-index b2e5d037..f7ec16ce 100644
+index b2e5d037..64fa2286 100644
 --- a/web/src/lib.rs
 +++ b/web/src/lib.rs
 @@ -36,6 +36,40 @@ use ui::WebUiBackend;
@@ -830,7 +1852,7 @@ index b2e5d037..f7ec16ce 100644
          let mut new_dimensions = None;
          let mut gamepad_button_events = Vec::new();
          let _ = self.with_instance_mut(|instance| {
-@@ -1222,7 +1259,21 @@ impl RuffleHandle {
+@@ -1222,7 +1259,41 @@ impl RuffleHandle {
  
              // Store the timestamp of the last tick.
              instance.timestamp = Some(timestamp);
@@ -849,15 +1871,38 @@ index b2e5d037..f7ec16ce 100644
 +        let interp_auto = get_cfg("auto").and_then(|v| v.as_bool()).unwrap_or(true);
 +        // Memo de cachés con filtros (filter_memo): encendida salvo `__ruffleInterp.memo = false`.
 +        ruffle_core::filter_memo::set_enabled(get_cfg("memo").and_then(|v| v.as_bool()).unwrap_or(true));
++
++        // Luz de personajes (ruffle_core::luz): `window.__ruffleLuz = { nivel, params, congelar }`.
++        // `params` cambia los ajustes del nivel (ver luz.wgsl) y `congelar` detiene el juego sin dejar de dibujar,
++        // para comparar niveles en el mismo instante.
++        let mut luz_congelar = false;
++        let luz_cfg = web_sys::window()
++            .and_then(|w| js_sys::Reflect::get(&w, &"__ruffleLuz".into()).ok())
++            .filter(|v| v.is_object());
++        if let Some(cfg) = &luz_cfg {
++            let get = |k: &str| js_sys::Reflect::get(cfg, &k.into()).ok();
++            let mut config =
++                ruffle_core::luz::Config::nivel(get("nivel").and_then(|v| v.as_f64()).unwrap_or(0.0) as u8);
++            if let Some(a) = get("params").and_then(|v| v.dyn_into::<js_sys::Array>().ok()) {
++                for (i, p) in config.params.iter_mut().enumerate() {
++                    *p = a.get(i as u32).as_f64().unwrap_or(f64::from(*p)) as f32;
++                }
++            }
++            luz_congelar = get("congelar").and_then(|v| v.as_bool()).unwrap_or(false);
++            ruffle_core::luz::set_config(config);
++        }
  
          // Tick the Ruffle core.
          let _ = self.with_core_mut(|core| {
-@@ -1243,11 +1294,114 @@ impl RuffleHandle {
+@@ -1243,11 +1314,123 @@ impl RuffleHandle {
                  });
              }
  
+-            core.tick(FloatDuration::from_millis(dt));
 +            ruffle_core::interp::set_enabled(interp_on);
-             core.tick(FloatDuration::from_millis(dt));
++            if !luz_congelar {
++                core.tick(FloatDuration::from_millis(dt));
++            }
  
              // Render if the core signals a new frame, or if we resized.
 -            if core.needs_render() || new_dimensions.is_some() {
@@ -941,8 +1986,15 @@ index b2e5d037..f7ec16ce 100644
 +                    let _ = js_sys::Reflect::set(cfg, &"every".into(), &JsValue::from(every));
 +                }
 +            }
++            render |= luz_congelar;
 +            if render {
                  core.render();
++                if let Some(cfg) = &luz_cfg {
++                    let (n, r, px) = ruffle_core::luz::take_stats();
++                    let _ = js_sys::Reflect::set(cfg, &"hechos".into(), &JsValue::from(n));
++                    let _ = js_sys::Reflect::set(cfg, &"iguales".into(), &JsValue::from(r));
++                    let _ = js_sys::Reflect::set(cfg, &"px".into(), &JsValue::from(px as f64));
++                }
 +                if let Some(cfg) = &interp_cfg {
 +                    let n = ruffle_core::interp::take_interpolated_count();
 +                    let _ = js_sys::Reflect::set(cfg, &"objs".into(), &JsValue::from(n));
