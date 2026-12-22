@@ -49,6 +49,9 @@ window.Nitidez = (() => {
   // shader 'cas:<0..1>': AMD FidelityFX CAS (afilado adaptativo, MIT) en vez de una red; solo motor WebGL2.
   // Comparación (mismo frame por cada filtro, recortes 1:1): informe ns4-filtro. Normal cuesta como antes (red S);
   // Fuerte usa la M (+~1 ms de GPU por frame a DPR 2) y ya no deja franjas de color en el texto.
+  // LISO: donde el 3x3 es liso (rango de luma menor que esto) no hay nada que afilar y la red se apaga poco a poco. Sin
+  // esto dejaba motas grises alrededor del texto y rayas negras a trozos junto a los bordes de los botones (a 1x).
+  const LISO = ['0.02', '0.08'];
   const NIVELES = {
     normal: { shader: '/anime4k/Anime4K_Restore_CNN_S.glsl', cantidad: 3, tope: 0, oscuro: 1, mascara: [0.6, 0.9] },
     fuerte: { shader: '/anime4k/Anime4K_Restore_CNN_M.glsl', cantidad: 2.5, tope: 0, oscuro: 1, mascara: [0.6, 0.9] },
@@ -299,6 +302,7 @@ void main() {
       for (int y = 0; y < 3; y++) for (int x = 0; x < 2; x++) st = max(st, abs(l[y * 3 + x] - l[y * 3 + x + 1]));
       for (int y = 0; y < 2; y++) for (int x = 0; x < 3; x++) st = max(st, abs(l[y * 3 + x] - l[y * 3 + x + 3]));
       k *= 1.0 - smoothstep(NS_LIM.z, NS_LIM.w, st / max(lmx - lmn, 0.03));
+      k *= smoothstep(${LISO[0]}, ${LISO[1]}, lmx - lmn);
     }
   }
   vec3 r = mix(o.rgb, texture(MAIN, v_pos).rgb, k);
@@ -512,6 +516,7 @@ fn Lo(p: vec2<f32>) -> f32 { return dot(textureSampleLevel(SRC, SMP, p, 0.0).rgb
       for (var y = 0; y < 3; y++) { for (var x = 0; x < 2; x++) { st = max(st, abs(l[y * 3 + x] - l[y * 3 + x + 1])); } }
       for (var y = 0; y < 2; y++) { for (var x = 0; x < 3; x++) { st = max(st, abs(l[y * 3 + x] - l[y * 3 + x + 3])); } }
       k *= 1.0 - smoothstep(LIM.z, LIM.w, st / max(lmx - lmn, 0.03));
+      k *= smoothstep(${LISO[0]}, ${LISO[1]}, lmx - lmn);
     }
   }
   var r = mix(o.rgb, m.rgb, k);

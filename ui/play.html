@@ -56,27 +56,22 @@
   <label title="Suavizado de bordes (MSAA). Menos es más ligero para la GPU. Se aplica al recargar.">Bordes
     <select id="bordes"><option value="high">Suaves (4x)</option><option value="medium">Medios (2x)</option><option value="low">Sin suavizar</option></select>
   </label>
-  <label id="luz-caja" title="Volumen y luz en los personajes (prototipo). Necesita el Ruffle propio." hidden>Personajes
+  <label title="Puntos que dibuja el juego por cada punto de tu pantalla. Más es más fino y pide más GPU. Automática: 2x en monitores normales, 1x en Retina.">Resolución
+    <select id="resolucion"><option value="auto">Automática</option><option value="1">1x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>
+  </label>
+  <label id="luz-caja" title="Volumen y luz en los personajes. Se aplica al momento." hidden>Personajes
     <select id="luz"><option value="0">Originales</option><option value="1">Luz sobria</option><option value="2">Luz marcada</option></select>
   </label>
-  <label title="Frames por segundo que dibuja el juego (va a 24)"><input type="checkbox" id="verfps">FPS<output id="fps" hidden></output></label>
+  <label title="Cuadros por segundo que dibuja el juego. Llega hasta la tasa de tu pantalla."><input type="checkbox" id="verfps">FPS<output id="fps" hidden></output></label>
   <span id="aviso" role="status"></span>
 </nav>
 <div id="stage"></div>
 <script src="/nitidez.js"></script>
 <script>
-  // Antialias (MSAA) de Ruffle 0.8: "high" = 4x, "medium" = 2x. Es lo que más GPU cuesta después del dibujo
-  // mismo: en la aldea a DPR 1, 8x ("16x16") pedía 24.6 ms de GPU por frame y 4x 16.8 ms, sin diferencia
-  // visible. En pantallas de alta densidad el canvas ya tiene el doble de píxeles por lado y 2x se ve igual
-  // que 4x (32 → 20 ms por frame). Ver INFORME de perf-pagina.
-  const highDensity = window.devicePixelRatio >= 2;
-  let calidad = null;
-  try { calidad = localStorage.getItem('ns-calidad'); } catch (e) {}
-  if (!['high', 'medium', 'low'].includes(calidad)) calidad = highDensity ? 'medium' : 'high';
-  // Ruffle propio con interpolación entre ticks y memo de filtros (tools-ruffle-interp.sh). Si está compilado
+  // Antialias (MSAA) de Ruffle 0.8: "high" = 4x, "medium" = 2x (en WebGPU, 1x con FXAA), "low" = sin suavizar.
+  // Ruffle propio con interpolación, memo de filtros y capas estáticas (tools-ruffle-interp.sh). Si está compilado
   // (vendor/ruffle-interp/), ns.mjs cambia la línea marcada para que sea el de por defecto; ?ruffle=oficial (o
-  // localStorage 'ns-ruffle') elige otro. La lógica sigue a 24 ticks/s y el dibujo sale a la tasa de la pantalla
-  // (máximo ?interpfps=60). ?interp=0 usa el mismo Ruffle propio sin interpolar (para comparar).
+  // localStorage 'ns-ruffle') elige otro. La lógica sigue a 24 ticks/s y el dibujo sale a la tasa de la pantalla.
   window.__nsRuffle = '/ruffle/';
   window.__nsRuffleDefault = 'oficial'; // NS_RUFFLE_DEFAULT
   {
@@ -85,8 +80,38 @@
     try { r = r || localStorage.getItem('ns-ruffle'); } catch (e) {}
     r = r || window.__nsRuffleDefault;
     if (/^[a-z0-9]+$/.test(r || '') && r !== 'oficial') window.__nsRuffle = '/ruffle-' + r + '/';
-    if (r === 'interp') window.__ruffleInterp = { on: q.get('interp') !== '0', maxFps: Number(q.get('interpfps')) || 60, auto: q.get('interpauto') !== '0' };
+    if (window.__nsRuffle !== '/ruffle/' && r !== 'base') window.__ruffleInterp = { on: q.get('interp') !== '0', maxFps: Number(q.get('interpfps')) || 0, auto: q.get('interpauto') !== '0' };
   }
+  const propio = !!window.__ruffleInterp;
+  // WebGPU por defecto con el Ruffle propio: bordes 4x y resolución 2x caben a 75 fps. El oficial va mejor en WebGL2.
+  // Para elegir otro: ?renderer=wgpu-webgl (o localStorage 'ns-renderer').
+  const renderizador = (() => {
+    let r = new URLSearchParams(location.search).get('renderer');
+    try { r = r || localStorage.getItem('ns-renderer'); } catch (e) {}
+    if (['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r)) return r;
+    return propio && navigator.gpu ? 'webgpu' : 'wgpu-webgl';
+  })();
+  // Resolución interna: Ruffle dibuja su canvas a clientWidth × devicePixelRatio y lo relee en cada frame, así que
+  // multiplicar devicePixelRatio la cambia en vivo, también al mover la ventana a otra pantalla. El navegador reduce el
+  // resultado. A 2x cada punto de la pantalla sale del promedio exacto de cuatro.
+  const Resolucion = {
+    elegida: 'auto',
+    techo: 2, // lo baja el ajuste automático, solo por esta sesión
+    conWebgpu: renderizador === 'webgpu',
+    dpr: Object.getOwnPropertyDescriptor(window, 'devicePixelRatio').get.bind(window),
+    get factor() {
+      if (this.elegida !== 'auto') return Number(this.elegida);
+      return this.conWebgpu ? Math.max(1, Math.min(this.techo, 2 / this.dpr())) : 1;
+    },
+  };
+  try { Resolucion.elegida = ['1', '1.5', '2'].find(v => v === localStorage.getItem('ns-resolucion')) || 'auto'; } catch (e) {}
+  Object.defineProperty(window, 'devicePixelRatio', { get: () => Resolucion.dpr() * Resolucion.factor, configurable: true });
+  // Ruffle lo usa para que las líneas finas midan al menos un punto de la pantalla y no medio.
+  if (propio) Object.defineProperty(window.__ruffleInterp, 'resolucion', { get: () => Resolucion.factor, enumerable: true });
+  let calidad = null;
+  // Solo cuentan los bordes elegidos a mano: antes el ajuste automático también los guardaba.
+  try { if (localStorage.getItem('ns-calidad-fija') === '1') calidad = localStorage.getItem('ns-calidad'); } catch (e) {}
+  if (!['high', 'medium', 'low'].includes(calidad)) calidad = renderizador === 'webgpu' || Resolucion.dpr() < 2 ? 'high' : 'medium';
   window.RufflePlayer = window.RufflePlayer || {};
   window.RufflePlayer.config = {
     publicPath: window.__nsRuffle,
@@ -97,15 +122,7 @@
     salign: 'T',
     forceAlign: true,
     quality: calidad,
-    // wgpu sobre WebGL2 por defecto: con MSAA 2x en Retina es la calidad de referencia. Con el Ruffle propio
-    // (memo de filtros + interpolación) da 60 fps a DPR 2 en aldea, Jutsu, Perfil y combate (informe ns3-integra).
-    // WebGPU solo admite MSAA 1x (aquí con FXAA) o 4x: el 1x se ve con dientes y el 4x no cabe en 16.7 ms en
-    // Jutsu ni en combate. Para probarlo: ?renderer=webgpu (o localStorage 'ns-renderer').
-    preferredRenderer: (() => {
-      let r = new URLSearchParams(location.search).get('renderer');
-      try { r = r || localStorage.getItem('ns-renderer'); } catch (e) {}
-      return ['webgpu', 'wgpu-webgl', 'webgl', 'canvas'].includes(r) ? r : 'wgpu-webgl';
-    })(),
+    preferredRenderer: renderizador,
     // Las fuentes de dispositivo (Verdana, Tahoma, Arial) las dibuja el navegador en vez del sustituto de Ruffle.
     deviceFontRenderer: 'canvas',
     urlRewriteRules: [
@@ -130,7 +147,7 @@
   // Aviso discreto en la franja; con recargar=true añade el enlace para recargar.
   const aviso = document.getElementById('aviso');
   let avisoTimer = 0;
-  function avisar(texto, recargar) {
+  function avisar(texto, recargar, fijo) {
     aviso.textContent = texto + ' ';
     if (recargar) {
       const a = document.createElement('a');
@@ -140,7 +157,7 @@
     }
     aviso.title = aviso.textContent;
     clearTimeout(avisoTimer);
-    if (!recargar) avisoTimer = setTimeout(() => { aviso.textContent = ''; }, 20000);
+    if (!recargar && !fijo) avisoTimer = setTimeout(() => { aviso.textContent = ''; }, 20000);
   }
 
   // Nitidez (ui/nitidez.js): se recuerda en localStorage; por defecto, normal.
@@ -159,8 +176,8 @@
   // Luz de personajes (ruffle_core::luz, solo en el Ruffle propio). Ruffle lee window.__ruffleLuz en cada frame.
   const luz = document.getElementById('luz');
   document.getElementById('luz-caja').hidden = !window.__ruffleInterp;
-  luz.value = params.get('luz') || leer('ns-luz') || '0';
-  if (!luz.value) luz.value = '0';
+  luz.value = params.get('luz') || leer('ns-luz') || '2';
+  if (!luz.value) luz.value = '2';
   window.__ruffleLuz = { nivel: Number(luz.value) };
   luz.onchange = () => { window.__ruffleLuz.nivel = Number(luz.value); guardar('ns-luz', luz.value); player.focus(); };
   document.getElementById('reload').onclick = event => { event.preventDefault(); location.reload(); };
@@ -191,49 +208,75 @@
     player.focus();
   };
 
-  // Indicador de FPS (opcional) y ajuste automático. Nitidez.frames cuenta los frames que dibuja Ruffle.
-  // Si el juego no sostiene ~24 fps durante unos segundos, baja un escalón: primero la nitidez (en vivo y
-  // solo por esta sesión), luego los bordes (al recargar). Lo que el usuario elige a mano queda fijo.
+  // Resolución: se aplica al momento.
+  const resolucion = document.getElementById('resolucion');
+  resolucion.value = Resolucion.elegida;
+  resolucion.onchange = () => { Resolucion.elegida = resolucion.value; guardar('ns-resolucion', resolucion.value); player.focus(); };
+
+  // El navegador puede dar solo 30 cuadros por segundo (ahorro de energía de Chrome sin cargador). No es falta de
+  // potencia, así que se avisa y no se baja la calidad. Se reconoce porque los intervalos son parejos de ~33 ms y el
+  // trabajo de cada cuadro es corto (si fuera largo, el lento sería el juego).
+  const intervalos = [], trabajo = [], fin = new MessageChannel();
+  let bateria = null, rafAntes = 0;
+  if (navigator.getBattery) navigator.getBattery().then(b => { bateria = b; }).catch(() => {});
+  fin.port1.onmessage = () => { trabajo.push(performance.now() - rafAntes); if (trabajo.length > 90) trabajo.shift(); };
+  requestAnimationFrame(function medir(t) {
+    if (rafAntes) intervalos.push(t - rafAntes);
+    if (intervalos.length > 90) intervalos.shift();
+    rafAntes = document.hidden ? 0 : t;
+    if (rafAntes) fin.port2.postMessage(0);
+    requestAnimationFrame(medir);
+  });
+  const navegadorA30 = () => intervalos.length >= 60 && intervalos.filter(d => d > 31 && d < 36).length > intervalos.length * 0.9
+    && trabajo.filter(d => d < 15).length > trabajo.length * 0.7;
+  let limitado = false;
+
+  // Indicador de FPS (opcional) y ajuste automático. Nitidez.frames cuenta los frames que dibuja Ruffle. La tasa la
+  // lleva Ruffle (baja 120, 60, 40, 30 si no cabe). Aquí solo se actúa si ni así se sostienen ~20 fps durante 15 de
+  // 20 segundos: baja la resolución automática por esta sesión. Lo elegido a mano, la nitidez y los bordes no se tocan.
   const fpsOut = document.getElementById('fps'), verFps = document.getElementById('verfps');
   verFps.checked = leer('ns-fps') === '1';
   fpsOut.hidden = !verFps.checked;
   verFps.onchange = () => { guardar('ns-fps', verFps.checked ? '1' : '0'); fpsOut.hidden = !verFps.checked; player.focus(); };
   const muestras = [];
-  let framesAntes = 0, desde = 0, bordesBajados = false, bordesWebgpu = false;
+  let framesAntes = 0, desde = 0, bordesWebgpu = false, avisoLento = false;
   setInterval(() => {
     // WebGPU solo tiene MSAA 1x o 4x: Ruffle dibuja "Medios" a 1x y los suaviza el FXAA de nitidez.js.
     if (Nitidez.webgpu && !bordesWebgpu) {
       bordesWebgpu = true;
       bordes.options[1].textContent = 'Medios (FXAA)';
     }
+    if (Nitidez.frames && !Nitidez.webgpu) Resolucion.conWebgpu = false; // Ruffle no pudo abrir WebGPU
     const n = Nitidez.frames - framesAntes;
     framesAntes += n;
     const meta = player.ruffle().metadata;
     const objetivo = (meta && meta.frameRate) || 24, umbral = objetivo * 0.83;
+    if (navegadorA30() !== limitado) {
+      limitado = !limitado;
+      if (!limitado) aviso.textContent = '';
+      else avisar(bateria && !bateria.charging
+        ? 'El navegador va a 30 fps para ahorrar batería. Conecta el cargador o apaga el ahorro de energía en chrome://settings/performance. La calidad no cambia.'
+        : 'El navegador solo da 30 fps. Revisa el ahorro de energía en chrome://settings/performance. La calidad no cambia.', false, true);
+    }
     fpsOut.value = n;
     fpsOut.classList.toggle('lento', n > 0 && n < umbral);
     // Pestaña oculta, ventana tapada o juego cargando: no cuenta. Tras arrancar o tras un ajuste, espera.
-    if (document.hidden || n === 0) { muestras.length = 0; desde = 0; return; }
+    if (document.hidden || n === 0 || limitado) { muestras.length = 0; desde = 0; return; }
     const ahora = performance.now();
     if (!desde) desde = ahora + 20000;
     if (ahora < desde) return;
     muestras.push(n);
-    if (muestras.length > 8) muestras.shift();
-    // 6 de los últimos 8 segundos por debajo de ~20 fps (una carga de 2-3 s no basta).
-    if (muestras.length < 8 || muestras.filter(x => x < umbral).length < 6) return;
+    if (muestras.length > 20) muestras.shift();
+    if (muestras.length < 20 || muestras.filter(x => x < umbral).length < 15) return;
     const media = Math.floor(muestras.reduce((a, b) => a + b) / muestras.length);
     muestras.length = 0;
     desde = ahora + 10000;
-    if (leer('ns-nitidez-fija') !== '1' && nitidez.value !== 'off') {
-      nitidez.value = nitidez.value === 'fuerte' ? 'normal' : 'off';
-      Nitidez.poner(nitidez.value);
-      avisar(`Iba a ${media} fps: bajé la nitidez a ${nitidez.selectedOptions[0].textContent} por ahora. Elegirla a mano la fija.`);
-    } else if (leer('ns-calidad-fija') !== '1' && !bordesBajados && bordes.selectedIndex < bordes.options.length - 1
-      && !bordes.options[bordes.selectedIndex + 1].hidden) {
-      bordesBajados = true;
-      bordes.selectedIndex++;
-      guardar('ns-calidad', bordes.value);
-      avisar(`Iba a ${media} fps: los bordes bajan a ${bordes.selectedOptions[0].textContent} al recargar.`, true);
+    if (Resolucion.elegida === 'auto' && Resolucion.factor > 1) {
+      Resolucion.techo = Resolucion.factor > 1.5 ? 1.5 : 1;
+      avisar(`Lleva rato a ${media} fps: la resolución automática baja a ${Resolucion.techo}x por ahora.`);
+    } else if (!avisoLento) {
+      avisoLento = true;
+      avisar(`Lleva rato a ${media} fps. Bajar Resolución o Bordes lo aligera.`);
     }
   }, 1000);
 
