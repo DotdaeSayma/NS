@@ -453,6 +453,8 @@ def _cstr(data, pos):
 
 WIDEN = 1.3      # cuanto se ensanchan los campos de una linea (etiquetas y botones)
 WIDEN_MAX = 3200  # solo campos de menos de 160 px
+# (panel, id) de campos marcados como de varias lineas que en pantalla son de una: la pestana "Historia" encendida.
+WIDEN_ALSO = {('mission_2.swf', 322)}
 
 
 class EditText:
@@ -1874,7 +1876,7 @@ def aplicar(args):
         for tag in walk(swf.tags):
             if tag.code == 37:
                 et = EditText(tag.data)
-                if et.single_line:
+                if et.single_line or (os.path.basename(path), et.id) in WIDEN_ALSO:
                     if original_boxes is None:
                         original_boxes = edit_text_boxes(path + '.original' if os.path.exists(path + '.original') else None)
                     base = original_boxes.get(et.id) or read_rect(tag.data, 2)[0]

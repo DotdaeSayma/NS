@@ -17,6 +17,10 @@ if [ ! -d upstream ]; then
   python3 tools-item-effects.py back530 add_hp_amount_present=20 add_cp_amount_present=20 add_dodge_random=25 effect_agility=80
   python3 tools-item-text.py 'Restores HP & CP by 5%. Increase purify chance by 5%.' 'Restores HP & CP by 20%. Increase dodge chance by 25%. Increase agility by 80.'
   python3 tools-item-amount.py wpn1691 burn 15
+  # Arma de Sam: +70% de crítico (5% base -> 75%).
+  python3 tools-item-effects.py wpn803 add_cp_amount_present=20 add_dodge_reduction=20 add_critical_chance=30
+  python3 tools-item-amount.py wpn803 add_critical_chance 70
+  python3 tools-item-text.py 'Increase 20% accuracy.<br>Restore 20% CP every turn.' 'Increase 20% accuracy.<br>Restore 20% CP every turn.<br>Increase critical chance by 70%.'
   python3 tools-item-text.py "Famed sword of the legendary hero 'Eagle'. Increases accuracy by 50%. Recovers 7% of the user's max HP & CP after receiving a buff. Burns 7% of the target's max HP on hit, for 1 turns." "Famed sword of the legendary hero 'Eagle'. Increases accuracy by 50%. Recovers 7% of the user's max HP & CP after receiving a buff. Burns 15% of the target's max HP on hit, for 1 turns."
 fi
 
@@ -41,4 +45,22 @@ python3 tools-skill-data.py
 python3 tools-calidad-arte.py aplicar
 # Farolitos de la aldea: 22 capas `add` (22 pasadas de GPU a pantalla completa) -> multiplicador de color.
 python3 tools-fusion-mapa.py aplicar
+# Bitmaps del arte escalados con Real-ESRGAN anime6B (JPEG ya generados en patches/arte-escalado).
+# Los fondos de combate (~53 MB) se generan en cada copia: NS_ESCALAR_ARTE=1 sh setup.sh baja torch y los
+# pesos oficiales a vendor/ y los escala (unos 8 min en un Mac con GPU; se puede cortar y seguir despues).
+if [ "${NS_ESCALAR_ARTE:-0}" = 1 ]; then
+  [ -x vendor/py/bin/python ] || { uv venv vendor/py && VIRTUAL_ENV=vendor/py uv pip install pillow numpy torch; }
+  mkdir -p vendor/modelos
+  [ -f vendor/modelos/RealESRGAN_x4plus_anime_6B.pth ] || curl -fsSL -o vendor/modelos/RealESRGAN_x4plus_anime_6B.pth \
+    https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
+  vendor/py/bin/python tools-escalar-arte.py generar --local --min-area 100000 combate
+fi
+python3 tools-escalar-arte.py aplicar
+# Boton "Leyendas" de la Mission Room: lista las misiones de grado L (tools-mision.py). Va despues de traducir y escalar.
+python3 tools-boton-leyendas.py aplicar
+# Misiones propias (misiones/*.json). Van despues de traducir y de tratar el arte: copian los SWF ya listos.
+python3 tools-mision.py aplicar
+# Ruffle propio que interpola entre ticks (prototipo; play.html?ruffle=interp). Opcional: baja Rust y Ruffle
+# y compila ~5 min la primera vez. Se activa con NS_RUFFLE_INTERP=1 sh setup.sh.
+if [ "${NS_RUFFLE_INTERP:-0}" = 1 ]; then sh tools-ruffle-interp.sh; fi
 echo "Listo. Arranca con: node ns.mjs"
