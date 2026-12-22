@@ -5,7 +5,7 @@
 //   variante: nombre[:dpr=1|2][:hz=60|75|120][:ls.<clave>=<valor>...][:q=<consulta de la página>][:js=<código antes de cargar la página>]
 //   ej.: node pruebas/fluidez.mjs 'antes:dpr=1:hz=75' 'ss2:dpr=1:hz=75:ls.ns-resolucion=2'
 //
-// Variables: NS_URL (http://localhost:8911), NS_UID=3, NS_SEG=8 (segundos por escena), NS_ESCENAS=aldea,sala,combate,
+// Variables: NS_URL (http://localhost:8911), NS_UID=3, NS_SEG=8 (segundos por escena), NS_ESCENAS=aldea,sala,combate (y accion: lanza jutsus mientras mide),
 //   NS_PERFIL=<dir> (perfil de CPU de cada escena, .cpuprofile), NS_SHOTS=<dir> (captura de cada escena), NS_MEDIR=0 (solo capturas: no toma el candado de la GPU), NS_JSON=<archivo>.
 //
 // Pantalla emulada: Chrome corre sin tope de cuadros y la página recibe rAF solo en los refrescos de una pantalla de
@@ -129,12 +129,20 @@ async function correr(v) {
         for (let i = 0; i < 6; i++) await clic(480, 300, 1800);
         await pausa(p, 7000);
       },
+      accion: async () => {},
     };
-    const orden = ['aldea', 'sala', 'combate'], ultima = Math.max(...ESCENAS.map(e => orden.indexOf(e)));
+    // Durante la medida de `accion` prueba las ranuras de jutsu y el ataque: siempre hay alguien moviéndose.
+    const atacar = async () => {
+      const xs = [243, 296, 350, 404, 575, 628, 681, 734];
+      const [bx, by, k] = await p.evaluate(() => { const r = document.querySelector('ruffle-player').getBoundingClientRect(); return [r.x, r.y, r.width / 960]; });
+      for (let i = 0; midiendoAccion; i++) { const [x, y] = i % 9 < 8 ? [xs[i % 9], 424] : [460, 378]; await p.mouse.click(bx + x * k, by + y * k).catch(() => {}); await espera(700); }
+    };
+    let midiendoAccion = false;
+    const orden = ['aldea', 'sala', 'combate', 'accion'], ultima = Math.max(...ESCENAS.map(e => orden.indexOf(e)));
     for (const e of orden.slice(0, ultima + 1)) {
       await ESC[e]();
       if (!ESCENAS.includes(e)) continue;
-      if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${v.nombre}-${e}.png`) }); }
+      if (SHOTS && e !== 'accion') { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${v.nombre}-${e}.png`) }); }
       if (!MEDIR) continue;
       await tomar(p);
       let g0, t0, g1, t1, reg, memo;
@@ -145,11 +153,14 @@ async function correr(v) {
         const m0 = await p.evaluate(() => ({ ...window.__ruffleInterp }));
         await p.evaluate(() => { window.__reg = []; });
         g0 = gpuNs(pid); t0 = Date.now();
+        if (e === 'accion') { midiendoAccion = true; atacar(); }
         await espera(SEG * 1000);
+        midiendoAccion = false;
         g1 = gpuNs(pid); t1 = Date.now();
         memo = await p.evaluate(m0 => { const m = window.__ruffleInterp || {}; return { memoAciertos: m.memoHits - m0.memoHits, memoFallos: m.memoMisses - m0.memoMisses, memoMpx: Math.round(m.memoMpx || 0), dibujos: m.dibujos, enCapa: m.dibujosEnCapa, capas: m.capasVivas, pintadas: m.capasPintadas - m0.capasPintadas }; }, m0);
         if (cdp) { fs.mkdirSync(PERFIL, { recursive: true }); fs.writeFileSync(path.join(PERFIL, `${v.nombre}-${e}.cpuprofile`), JSON.stringify((await cdp.send('Profiler.stop')).profile)); }
         reg = await p.evaluate(() => { const r = window.__reg; window.__reg = null; return r; });
+        if (SHOTS && e === 'accion') await p.screenshot({ path: path.join(SHOTS, `${v.nombre}-${e}.png`) });
       } finally { soltar(); for (const q of paginas) await q.evaluate(() => { window.__pausa = false; }).catch(() => {}); midiendo = false; }
       const dib = reg.filter(r => r[2]), iv = dib.slice(1).map((r, i) => r[0] - dib[i][0]);
       const seg = (reg.at(-1)[0] - reg[0][0]) / 1000;

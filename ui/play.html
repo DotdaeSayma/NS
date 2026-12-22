@@ -232,13 +232,15 @@
   let limitado = false;
 
   // Indicador de FPS (opcional) y ajuste automático. Nitidez.frames cuenta los frames que dibuja Ruffle. La tasa la
-  // lleva Ruffle (baja 120, 60, 40, 30 si no cabe). Aquí solo se actúa si ni así se sostienen ~20 fps durante 15 de
-  // 20 segundos: baja la resolución automática por esta sesión. Lo elegido a mano, la nitidez y los bordes no se tocan.
+  // lleva Ruffle (baja 120, 60, 40, 30 si no cabe). Aquí, si 9 de 12 segundos van a menos de FLUIDO, la resolución
+  // Automática baja medio punto, y vuelve a subir si pasa un minuto fluido. Lo elegido a mano, la nitidez y los
+  // bordes no se tocan.
   const fpsOut = document.getElementById('fps'), verFps = document.getElementById('verfps');
   verFps.checked = leer('ns-fps') === '1';
   fpsOut.hidden = !verFps.checked;
   verFps.onchange = () => { guardar('ns-fps', verFps.checked ? '1' : '0'); fpsOut.hidden = !verFps.checked; player.focus(); };
-  const muestras = [];
+  const muestras = [], FLUIDO = 45;
+  let bajada = -1e9, subida = -1e9, reintento = 60000;
   let framesAntes = 0, desde = 0, bordesWebgpu = false, avisoLento = false;
   setInterval(() => {
     // WebGPU solo tiene MSAA 1x o 4x: Ruffle dibuja "Medios" a 1x y los suaviza el FXAA de nitidez.js.
@@ -267,14 +269,28 @@
     if (ahora < desde) return;
     muestras.push(n);
     if (muestras.length > 20) muestras.shift();
-    if (muestras.length < 20 || muestras.filter(x => x < umbral).length < 15) return;
+    const lentas = (cuantas, menosDe) => muestras.slice(-cuantas).filter(x => x < menosDe).length;
+    if (Resolucion.elegida === 'auto' && Resolucion.conWebgpu) {
+      if (muestras.length >= 12 && Resolucion.factor > 1 && lentas(12, FLUIDO) >= 9) {
+        // Si acababa de subir y no cupo, tarda el doble en volver a probar.
+        if (ahora - subida < 60000) reintento = Math.min(reintento * 2, 960000);
+        const media = Math.floor(muestras.slice(-12).reduce((a, b) => a + b) / 12);
+        Resolucion.techo = Resolucion.factor > 1.5 ? 1.5 : 1;
+        avisar(`Iba a ${media} fps: la resolución automática baja a ${Resolucion.techo}x. Sube sola cuando quepa.`);
+        muestras.length = 0; desde = ahora + 4000; bajada = ahora;
+        return;
+      }
+      if (Resolucion.techo < 2 && ahora - Math.max(bajada, subida) > reintento && muestras.length === 20 && !lentas(20, FLUIDO)) {
+        Resolucion.techo += 0.5;
+        muestras.length = 0; desde = ahora + 4000; subida = ahora;
+        return;
+      }
+    }
+    if (muestras.length < 20 || lentas(20, umbral) < 15) return;
     const media = Math.floor(muestras.reduce((a, b) => a + b) / muestras.length);
     muestras.length = 0;
     desde = ahora + 10000;
-    if (Resolucion.elegida === 'auto' && Resolucion.factor > 1) {
-      Resolucion.techo = Resolucion.factor > 1.5 ? 1.5 : 1;
-      avisar(`Lleva rato a ${media} fps: la resolución automática baja a ${Resolucion.techo}x por ahora.`);
-    } else if (!avisoLento) {
+    if (!avisoLento) {
       avisoLento = true;
       avisar(`Lleva rato a ${media} fps. Bajar Resolución o Bordes lo aligera.`);
     }
