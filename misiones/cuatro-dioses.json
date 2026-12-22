@@ -16,7 +16,7 @@
         {"npc": "NPC_class_Perceive", "swf": "mission_212", "texto": "Empieza por el este. Las garras del Dragón Azul causan sangrado. Si se cubre de viento, esquivará mucho: guarda tu mejor jutsu hasta que pase."},
         {"npc": "StaticFullBody", "swf": "ene_514", "texto": "El viento ya me contó de ti, [playername]. Dice que eres veloz. El viento también exagera."}
       ],
-      "enemigo": {"base": "enemy514", "id": "enemy9514", "vida": 45000, "dano": 1.0},
+      "enemigo": {"base": "enemy514", "id": "enemy9514", "vida": 120000, "dano": 0.44, "bendicion": 2},
       "victoria": [
         {"npc": "StaticFullBody", "swf": "ene_514", "texto": "Esta vez el viento se quedó corto. El este está en paz contigo. Ve al sur, y no intentes razonar con mi hermana."}
       ],
@@ -36,7 +36,7 @@
         {"npc": "NPC_class_Perceive", "swf": "mission_212", "texto": "El fuego del Ave Bermellón también quema a tu mascota. Cuando la hieras, su ira aumentará su daño unos turnos: cúrate antes de provocarla."},
         {"npc": "StaticFullBody", "swf": "ene_515", "texto": "¡Se llevaron mi fuego sin pedirlo! ¡Acércate, [playername]! ¡Te voy a dar todo el que me queda!"}
       ],
-      "enemigo": {"base": "enemy515", "id": "enemy9515", "vida": 45000, "dano": 1.0},
+      "enemigo": {"base": "enemy515", "id": "enemy9515", "vida": 135000, "dano": 0.46, "bendicion": 2},
       "victoria": [
         {"npc": "StaticFullBody", "swf": "ene_515", "texto": "¡Ja! ¡Hacía siglos que nadie me apagaba! ¡Quédate con mi fuego y corre al oeste, antes de que me arrepienta!"}
       ],
@@ -56,7 +56,7 @@
         {"npc": "NPC_class_Perceive", "swf": "mission_212", "texto": "El rayo del Tigre Blanco causa ceguera y fallarás más. A media vida puede causarte caos y perderás el control: remátalo rápido."},
         {"npc": "StaticFullBody", "swf": "ene_516", "texto": "Hueles a viento y a ceniza. Venciste a dos. Yo no hablo con mis presas."}
       ],
-      "enemigo": {"base": "enemy516", "id": "enemy9516", "vida": 45000, "dano": 1.0},
+      "enemigo": {"base": "enemy516", "id": "enemy9516", "vida": 150000, "dano": 0.31, "bendicion": 2},
       "victoria": [
         {"npc": "StaticFullBody", "swf": "ene_516", "texto": "Buena caza. Ve al norte. La Tortuga no te perseguirá. No le hace falta."}
       ],
@@ -76,7 +76,7 @@
         {"npc": "NPC_class_Perceive", "swf": "mission_212", "texto": "Cuando la Tortuga Negra alce el mar, casi no le harás daño por unos turnos. No gastes tus mejores jutsus ahí: cúrate y recupera CP."},
         {"npc": "StaticFullBody", "swf": "ene_517", "texto": "Despacio, [playername]... He visto nacer y caer cien aldeas. ¿Qué prisa tiene la tuya?"}
       ],
-      "enemigo": {"base": "enemy517", "id": "enemy9517", "vida": 45000, "dano": 1.0},
+      "enemigo": {"base": "enemy517", "id": "enemy9517", "vida": 165000, "dano": 0.47, "bendicion": 2},
       "victoria": [
         {"npc": "StaticFullBody", "swf": "ene_517", "texto": "Supiste esperar... Eso es más raro que la fuerza. Ahora ve al centro. Él nos despertó a los cuatro."}
       ],
@@ -97,7 +97,7 @@
         {"npc": "NPC_class_Perceive", "swf": "mission_212", "texto": "El Kirin aturde y, a media vida, drena tu chakra. Casi vencido crecerá y será mucho más fuerte: llega a ese momento con HP y CP de sobra."},
         {"npc": "StaticFullBody", "swf": "ene_518", "texto": "Mis hermanos midieron tu fuerza, [playername]. Yo quiero ver qué haces cuando se te acabe."}
       ],
-      "enemigo": {"base": "enemy518", "id": "enemy9518", "vida": 100000, "dano": 1.0},
+      "enemigo": {"base": "enemy518", "id": "enemy9518", "vida": 220000, "dano": 0.25, "bendicion": 2},
       "victoria": [
         {"npc": "StaticFullBody", "swf": "ene_518", "texto": "Suficiente. Lo que tomaron ya no es un robo: hoy lo pagaste tú. Que el sello de Vadar resista mientras tu aldea lo merezca."},
         {"npc": "NPC_class_Perceive", "swf": "mission_212", "texto": "Los santuarios volvieron a callar. A mi edad ya no esperaba ver algo así."},

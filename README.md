@@ -34,6 +34,7 @@ En el panel cambias tokens, emblema, oro, nivel y demás. Al guardar, el servido
 | `ui/` | Página del juego (`play.html`) y panel (`admin.html`). |
 | `upstream/` | Clon de [shenjai47/NinjaSaga](https://github.com/shenjai47/NinjaSaga) con los SWF y el servidor AMF. |
 | `upstream/server/characters.json` | Partida guardada. `characters.upstream-original.json` es la copia original. |
+| `misiones/` | Misiones propias en JSON (ver [Misiones propias](#misiones-propias)). |
 | `vendor/package/` | Ruffle 0.8.0 (emulador de Flash) bajado de npm. |
 
 ## Cosas que conviene saber
@@ -48,6 +49,7 @@ En el panel cambias tokens, emblema, oro, nivel y demás. Al guardar, el servido
 - **Mejora de jutsus.** Cada nivel de un jutsu (Evasion II, III...) es un jutsu distinto y el juego solo deja mejorar si tienes un único nivel de la cadena. `chardata.js` ahora reemplaza el nivel anterior al mejorar, usando `upstream/server/skill-upgrades.json` (se regenera con `python3 tools-skill-upgrades.py`).
 - **Barra de jutsus.** El cliente manda los jutsus equipados como objeto `{"0": "skill13", ...}` y `setEquip` solo los guardaba si llegaban como lista, así que la barra nunca se guardaba. Ya acepta ambas formas.
 - **Tienda de estilo** (Tienda → Tienda de Estilo). Al abrirla, el panel pide `SystemData.getHairData` y el servidor no la tenía: el panel quedaba en blanco (#1009 en `parseHairData`). Ahora responde con el catálogo de `upstream/server/hairdata.js`, y `buyHair`, `changeHair` y `changeAppearance` guardan peinado, peinados comprados (`hairs`), color de pelo (`hair_color`) y color de piel (`skin_color`) del personaje activo. Los colores son índices de las paletas del cliente (0-19). Los tokens de la compra los descuenta el cliente, como en el resto del juego.
+- **Botón Leyendas.** `python3 tools-boton-leyendas.py aplicar | estado | validar` agrega a la Mission Room (`panels/mission_2.swf`, pestaña Historia) un botón que lista las misiones con `"grade": "L"`, en orden de id (lo corre `setup.sh`). Antes del nivel 60 sale apagado y al tocarlo avisa que falta nivel. Una parte se ve con candado y no responde al clic hasta ganar la que pide en `requirements.quests` (`success` mayor que 0; perder no cuenta). Las ganadas se pueden repetir. Después de aplicarlo hay que recargar la pestaña del juego.
 - `caddy.exe`, `flashplayer_32_sa_debug.exe` y `server/cek-koneksi.js` del upstream no se usan.
 
 ## Calidad de imagen y 1080p
@@ -100,6 +102,38 @@ duración, como la quemadura de un arma):
     python3 tools-item-amount.py wpn1691 burn 15
 
 El cliente no valida la firma (`hash`) de cada efecto, así que se deja la que había.
+
+## Misiones propias
+
+Cada archivo de `misiones/` es una saga: varias misiones de un combate, encadenadas (cada parte pide
+haber ganado la anterior). `tools-mision.py` las mete al juego; los textos y los números solo están en el JSON.
+
+```
+python3 tools-mision.py aplicar    # genera o reemplaza las misiones (lo llama setup.sh); luego recarga la pestaña
+python3 tools-mision.py estado     # qué misiones están puestas, con su vida, XP y requisito
+python3 tools-mision.py validar    # relee los SWF generados y los compara con el JSON
+```
+
+```json
+{ "saga": "Los Cuatro Dioses", "nivel": 60, "grado": "L",
+  "partes": [ {
+    "id": 300, "nombre": "", "descripcion": "", "xp": 0, "gold": 0,
+    "fondo": {"swf": "mission_257", "clase": "mapWind"},
+    "dialogo":  [ {"npc": "yudai", "swf": "mission_212", "texto": "[playername], ..."} ],
+    "enemigo":  {"base": "enemy514", "id": "enemy9514", "vida": 45000, "dano": 1.0, "bendicion": 2},
+    "victoria": [], "derrota": [] } ] }
+```
+
+- `vida` es la vida final. `dano` multiplica el daño de los jutsus del enemigo base. El enemigo pelea
+  siempre al nivel de la saga, aunque el jugador tenga más.
+- `bendicion` (opcional) son los turnos que dura la inmunidad a estados con la que abre el enemigo base
+  (efecto `debuff_resist_ex`). Con 0 se quita ese jutsu; sin el campo queda como en el original.
+- `npc` y `clase` son clases exportadas de `swf` (`ene_*` está en `enemies/`, `mission_*` en `mission/`).
+  Los retratos de `ene_*` se ajustan solos al globo. `[playername]` se cambia una vez por globo.
+- El grado decide el botón de la Mission Room que las lista. Las listas de los grados C, D y E no miran
+  el requisito, así que ahí saldrían todas abiertas; la de grado L sí.
+- Cada enemigo nuevo lleva su copia del SWF base porque el SWF trae fijo el id de su registro.
+- Perder o huir cuenta como `fail`: no abre la parte siguiente. Vida y chakra empiezan llenos en cada una.
 
 ## Calidad del arte
 

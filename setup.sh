@@ -56,6 +56,8 @@ if [ "${NS_ESCALAR_ARTE:-0}" = 1 ]; then
   vendor/py/bin/python tools-escalar-arte.py generar --local --min-area 100000 combate
 fi
 python3 tools-escalar-arte.py aplicar
+# Boton "Leyendas" de la Mission Room: lista las misiones de grado L (tools-mision.py). Va despues de traducir y escalar.
+python3 tools-boton-leyendas.py aplicar
 # Misiones propias (misiones/*.json). Van despues de traducir y de tratar el arte: copian los SWF ya listos.
 python3 tools-mision.py aplicar
 # Ruffle propio que interpola entre ticks (prototipo; play.html?ruffle=interp). Opcional: baja Rust y Ruffle

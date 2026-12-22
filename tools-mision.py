@@ -39,6 +39,7 @@ PLANTILLA = 'mission_214'   # de aqui sale MissionBase: ninja_saga.swf no la tra
 # Hueco del retrato en el globo de dialogo, medido desde donde DialogueDoc pone al npc (675, 136).
 RETRATO_ANCHO, RETRATO_ALTO = 270, 300
 TWIP = 20
+BENDICION = 'debuff_resist_ex'     # efecto que hace inmune al enemigo a los estados
 
 
 def modulo(nombre, archivo):
@@ -87,6 +88,8 @@ def leer_json(ruta):
             ('id', int), ('nombre', str), ('descripcion', str), ('xp', int), ('gold', int), ('fondo', dict),
             ('dialogo', list), ('enemigo', dict), ('victoria', list), ('derrota', list)))
         exige(m['enemigo']['id'] != m['enemigo']['base'], f'{ruta}: {m["enemigo"]["id"]} pisaria a su base')
+        turnos = m['enemigo'].get('bendicion', 0)
+        exige(type(turnos) is int and turnos >= 0, f'{ruta}: "bendicion" de {m["enemigo"]["id"]} no es un numero de turnos')
         for g in globos(m):
             exige(not g.get('npc') or g.get('swf'), f'{ruta}: el globo de {g.get("npc")} no dice su "swf"')
         m.update(nivel=saga['nivel'], grado=saga['grado'], requisito=anterior)
@@ -394,11 +397,29 @@ def registro_enemigo(m, enemigos):
     r = json.loads(json.dumps(enemigos[e['base']]))
     # Atributo = x + y*nivel^2 + z*nivel. Sin level_lock el juego usa el nivel de la mision, no el del jugador.
     r.update(id=e['id'], swfName=swf_enemigo(e['id']), max_hp=[{'x': e['vida'], 'y': 0, 'z': 0}], level_lock=False)
+    if 'bendicion' in e:
+        poner_bendicion(r, e)
     for habilidad in r['skill']:
         for d in habilidad.get('damage') or []:
             for eje in ('x', 'y', 'z'):
                 d[eje] = redondo(d[eje] * e['dano'])
     return r
+
+
+def poner_bendicion(r, e):
+    """Fija los turnos que dura el jutsu que vuelve al enemigo inmune a los estados; con 0 se lo quita."""
+    con = [h for h in r['skill'] if any(x['type'] == BENDICION for x in h['effect'])]
+    exige(con, f'{e["id"]}: pide "bendicion" y ningun jutsu de {e["base"]} trae {BENDICION}')
+    if e['bendicion']:
+        for h in con:
+            for x in h['effect']:
+                if x['type'] == BENDICION:
+                    x['duration'] = e['bendicion']
+        return
+    r['skill'] = [h for h in r['skill'] if h not in con]
+    # El enemigo prueba las prioridades de 1 a skill.length: con huecos, la ultima no se usaria.
+    for i, h in enumerate(sorted(r['skill'], key=lambda h: h['priority']), 1):
+        h['priority'] = i
 
 
 def redondo(v):
