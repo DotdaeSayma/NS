@@ -742,10 +742,60 @@ index e2713e04..4bfa67b4 100644
  pub mod limits;
  pub mod loader;
 diff --git a/core/src/player.rs b/core/src/player.rs
-index 5566a440..610350d7 100644
+index 5566a440..cbdb0250 100644
 --- a/core/src/player.rs
 +++ b/core/src/player.rs
-@@ -2012,6 +2012,7 @@ impl Player {
+@@ -612,14 +612,45 @@ impl Player {
+ 
+         self.update_sockets();
+         self.update_net_connections();
+-        self.update_workers();
++        // `update()` busca qué objeto está bajo el ratón recorriendo toda la escena. Aquí se llamaba dos veces por
++        // refresco de pantalla (120 Hz = 240 veces/s, ~28% del JS en combate) aunque nada hubiera cambiado: `run_frame`
++        // y los eventos del ratón ya lo hacen. Solo se repite si corrió un temporizador o hay un video activo.
++        let timer_due = self
++            .time_til_next_timer
++            .is_some_and(|ms| ms <= dt.as_millis());
+         self.update_timers(dt);
+-        self.update(|context| {
+-            StreamManager::tick(context, dt);
+-        });
++        if timer_due || self.has_active_streams() {
++            self.update(|context| {
++                Avm2::update_pending_workers(context);
++                StreamManager::tick(context, dt);
++            });
++        } else {
++            self.mutate_with_update_context(|context| {
++                Avm2::update_pending_workers(context);
++                Self::run_actions(context);
++            });
++            self.gc_arena.borrow_mut().collect_debt();
++        }
+         self.audio.tick();
+     }
+ 
++    fn has_active_streams(&mut self) -> bool {
++        self.mutate_with_update_context(|context| context.stream_manager.has_active())
++    }
++
++    /// Corre ya el siguiente frame de la película si le tocaría dentro de `ahead`. El acumulador queda negativo hasta su
++    /// hora, así que la cadencia no cambia y la interpolación (fase 0) sigue mostrando el estado anterior.
++    pub fn tick_ahead(&mut self, ahead: FloatDuration) {
++        let frame_duration = self.frame_duration();
++        if self.run_state != RunState::Playing || self.frame_accumulator + ahead < frame_duration {
++            return;
++        }
++        let timer = Instant::now();
++        self.run_frame();
++        self.add_frame_timing(timer.elapsed().as_millis() as f64);
++        self.frame_accumulator -= frame_duration;
++    }
++
+     pub fn time_til_next_timer(&self) -> Option<f64> {
+         self.time_til_next_timer
+     }
+@@ -2012,6 +2043,7 @@ impl Player {
              return;
          }
  
@@ -753,7 +803,7 @@ index 5566a440..610350d7 100644
          self.update(|context| {
              // TODO: Is this order correct?
              run_all_phases_avm2(context);
-@@ -2025,10 +2026,21 @@ impl Player {
+@@ -2025,10 +2057,21 @@ impl Player {
                  (cb.callback)(context, cb.data);
              }
          });
@@ -775,62 +825,1853 @@ index 5566a440..610350d7 100644
      #[instrument(level = "debug", skip_all)]
      pub fn render(&mut self) {
          let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
+diff --git a/core/src/streams.rs b/core/src/streams.rs
+index 44a8988f..e2e19eaf 100644
+--- a/core/src/streams.rs
++++ b/core/src/streams.rs
+@@ -120,6 +120,10 @@ impl<'gc> StreamManager<'gc> {
+         }
+     }
+ 
++    pub fn has_active(&self) -> bool {
++        !self.active_streams.is_empty()
++    }
++
+     /// Process all active media streams.
+     ///
+     /// This is an unlocked timestep; the `dt` parameter indicates how many
+diff --git a/render/src/lib.rs b/render/src/lib.rs
+index c3d53d2d..8945d5f2 100644
+--- a/render/src/lib.rs
++++ b/render/src/lib.rs
+@@ -20,6 +20,8 @@ pub mod transform;
+ pub mod utils;
+ 
+ pub mod commands;
++pub mod output;
++pub mod static_layers;
+ pub mod quality;
+ #[cfg(feature = "tessellator")]
+ pub mod tessellator;
+diff --git a/render/src/output.rs b/render/src/output.rs
+new file mode 100644
+index 00000000..181f1a00
+--- /dev/null
++++ b/render/src/output.rs
+@@ -0,0 +1,39 @@
++//! Lo que el dibujo necesita saber de la pantalla: cuántos píxeles internos hay por píxel real y si la GPU va atrasada.
++
++use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
++
++/// Píxeles internos por píxel de pantalla (resolución interna mayor que la pantalla), en centésimas.
++static OVERSAMPLE: AtomicU32 = AtomicU32::new(100);
++static FRAMES_IN_FLIGHT: AtomicU32 = AtomicU32::new(0);
++
++/// Cuadros enviados y sin terminar a partir de los cuales conviene esperar.
++const QUEUE_LIMIT: u32 = 4;
++
++pub fn set_oversample(factor: f64) {
++    OVERSAMPLE.store((factor.clamp(1.0, 4.0) * 100.0) as u32, Relaxed);
++}
++
++/// Grosor mínimo de una línea, en píxeles internos: uno de pantalla. Con la imagen al doble, uno interno sería medio
++/// píxel y los contornos saldrían grises.
++pub fn min_stroke_width() -> f32 {
++    OVERSAMPLE.load(Relaxed) as f32 / 100.0
++}
++
++pub fn frame_submitted() {
++    FRAMES_IN_FLIGHT.fetch_add(1, Relaxed);
++}
++
++pub fn frame_finished() {
++    let _ = FRAMES_IN_FLIGHT.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1));
++}
++
++/// La GPU tiene cuadros en cola. Mandar más no los muestra antes: solo alarga la cola (se midieron 2.3 s de retraso) y
++/// acaba bloqueando el hilo de la página.
++pub fn gpu_is_behind() -> bool {
++    FRAMES_IN_FLIGHT.load(Relaxed) >= QUEUE_LIMIT
++}
++
++/// Por si se pierde un aviso de la GPU (contexto perdido): empieza la cuenta de nuevo.
++pub fn forget_frames() {
++    FRAMES_IN_FLIGHT.store(0, Relaxed);
++}
+diff --git a/render/src/static_layers.rs b/render/src/static_layers.rs
+new file mode 100644
+index 00000000..4f0757ef
+--- /dev/null
++++ b/render/src/static_layers.rs
+@@ -0,0 +1,32 @@
++//! Interruptor y contadores de las capas estáticas (la lógica está en `ruffle_render_wgpu::static_layers`).
++
++use std::cell::RefCell;
++use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++
++static ENABLED: AtomicBool = AtomicBool::new(false);
++
++pub fn set_enabled(on: bool) {
++    ENABLED.store(on, Relaxed);
++}
++pub fn enabled() -> bool {
++    ENABLED.load(Relaxed)
++}
++
++/// Llamadas de dibujo del cuadro: todas, las quietas y las que ya van en una capa. Capas vivas y pintadas.
++#[derive(Clone, Copy, Default)]
++pub struct Stats {
++    pub total: u32,
++    pub still: u32,
++    pub layered: u32,
++    pub layers: u32,
++    pub painted: u32,
++}
++impl Stats {
++    pub fn merge(&mut self, frame: Stats) {
++        *self = Stats { painted: self.painted + frame.painted, ..frame };
++    }
++}
++
++thread_local! {
++    pub static STATS: RefCell<Stats> = const { RefCell::new(Stats { total: 0, still: 0, layered: 0, layers: 0, painted: 0 }) };
++}
+diff --git a/render/src/tessellator.rs b/render/src/tessellator.rs
+index 55d6bc84..1588f945 100644
+--- a/render/src/tessellator.rs
++++ b/render/src/tessellator.rs
+@@ -179,7 +179,7 @@ impl ShapeTessellator {
+                     // a minimum width of 1 pixel, while still allowing for proper scaling
+                     let width = style.width().to_pixels() as f32;
+                     let min_screen_width = if f32::abs(scale) > TESSELLATION_EPSILON {
+-                        1.0 / scale
++                        crate::output::min_stroke_width() / scale
+                     } else {
+                         1.0
+                     };
+diff --git a/render/wgpu/shaders/blend/patch.wgsl b/render/wgpu/shaders/blend/patch.wgsl
+new file mode 100644
+index 00000000..cf524b2d
+--- /dev/null
++++ b/render/wgpu/shaders/blend/patch.wgsl
+@@ -0,0 +1,23 @@
++// NOTE: The `common.wgsl` source is prepended to this before compilation.
++
++struct VertexOutput {
++    @builtin(position) position: vec4<f32>,
++    @location(0) uv: vec2<f32>,
++};
++
++@group(2) @binding(0) var parent_texture: texture_2d<f32>;
++@group(2) @binding(1) var current_texture: texture_2d<f32>;
++@group(2) @binding(2) var texture_sampler: sampler;
++
++@vertex
++fn main_vertex(in: common__VertexInput) -> VertexOutput {
++    let pos = vec4<f32>((in.position.x * 2.0) - 1.0, -(in.position.y * 2.0) + 1.0, 0.0, 1.0);
++    let uv = vec2<f32>(in.position.xy);
++    return VertexOutput(pos, uv);
++}
++
++// Copia tal cual: devuelve al destino el recuadro donde ya se resolvieron las mezclas.
++@fragment
++fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
++    return textureSample(current_texture, texture_sampler, in.uv);
++}
+diff --git a/render/wgpu/src/backend.rs b/render/wgpu/src/backend.rs
+index 0e6995e2..96e24cc3 100644
+--- a/render/wgpu/src/backend.rs
++++ b/render/wgpu/src/backend.rs
+@@ -83,6 +83,7 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
+     chunk_buffers: ChunkBuffers,
+     active_frame: ActiveFrame,
+     profiler: GpuProfiler,
++    static_layers: crate::static_layers::StaticLayers,
+ }
+ 
+ impl WgpuRenderBackend<SwapChainTarget> {
+@@ -280,9 +281,48 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
+             chunk_buffers,
+             active_frame,
+             profiler,
++            static_layers: Default::default(),
+         })
+     }
+ 
++    /// Cambia los tramos quietos del cuadro por capas ya pintadas (ver `static_layers`).
++    fn with_static_layers(&mut self, commands: CommandList) -> CommandList {
++        let size = (self.surface.size().width, self.surface.size().height);
++        let samples = self.surface.sample_count();
++        let mut static_layers = std::mem::take(&mut self.static_layers);
++        let (commands, new_layers) = static_layers.apply(commands, size, samples, || {
++            let (w, h) = NonZeroU32::new(size.0).zip(NonZeroU32::new(size.1))?;
++            self.create_empty_texture(w, h).ok()
++        });
++        self.static_layers = static_layers;
++        for layer in new_layers {
++            let surface = Surface::new(
++                &self.descriptors,
++                self.surface.quality(),
++                size.0,
++                size.1,
++                wgpu::TextureFormat::Rgba8Unorm,
++            );
++            surface.draw_commands(
++                RenderTargetMode::ExistingWithColor(
++                    as_texture(&layer.bitmap).texture.clone(),
++                    wgpu::Color::TRANSPARENT,
++                ),
++                &self.descriptors,
++                &self.meshes,
++                layer.commands,
++                &mut self.active_frame.staging_belt,
++                &mut self.chunk_buffers,
++                &mut self
++                    .profiler
++                    .scope("Static layer", &mut self.active_frame.command_encoder),
++                LayerRef::None,
++                &mut self.offscreen_texture_pool,
++            );
++        }
++        commands
++    }
++
+     fn register_shape_internal(
+         &mut self,
+         shape: DistilledShape,
+@@ -312,6 +352,11 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
+             ));
+         }
+ 
++        let bounds = lyon_mesh.draws.iter().flat_map(|d| &d.vertices).fold(None, |b: Option<[f32; 4]>, v| {
++            let [x0, y0, x1, y1] = b.unwrap_or([v.x, v.y, v.x, v.y]);
++            Some([x0.min(v.x), y0.min(v.y), x1.max(v.x), y1.max(v.y)])
++        });
++
+         for draw in lyon_mesh.draws {
+             let draw_id = draws.len();
+             if let Some(draw) = PendingDraw::new(
+@@ -353,6 +398,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
+             draws,
+             vertex_buffer,
+             index_buffer,
++            bounds,
+         }
+     }
+ 
+@@ -563,6 +609,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+ 
+         for entry in cache_entries {
+             let texture = as_texture(&entry.handle);
++            texture.bump();
+             let surface = Surface::new(
+                 &self.descriptors,
+                 self.surface.quality(),
+@@ -644,6 +691,8 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+             self.active_frame.maybe_flush(&self.descriptors);
+         }
+ 
++        let commands = self.with_static_layers(commands);
++
+         self.surface.draw_commands_and_copy_to(
+             frame_output.view(),
+             RenderTargetMode::FreshWithColor(wgpu::Color {
+@@ -669,6 +718,11 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+ 
+         self.active_frame
+             .submit_for_target(&self.descriptors, &self.target, frame_output);
++        // En WebGL nadie revisa los avisos entre cuadros, así que ahí no se cuentan.
++        if self.descriptors.backend == wgpu::Backend::BrowserWebGpu {
++            ruffle_render::output::frame_submitted();
++            self.descriptors.queue.on_submitted_work_done(ruffle_render::output::frame_finished);
++        }
+         self.offscreen_texture_pool = TexturePool::new();
+         self.profiler
+             .end_frame()
+@@ -731,6 +785,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+             clamped_linear: Default::default(),
+             clamped_nearest: Default::default(),
+             copy_count: Cell::new(0),
++            generation: Cell::new(0),
+         }));
+ 
+         Ok(handle)
+@@ -750,6 +805,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+         }
+ 
+         let texture = as_texture(handle);
++        texture.bump();
+ 
+         let mut bitmap = bitmap.to_rgba();
+         if self.clamp_bitmap(&mut bitmap) {
+@@ -798,6 +854,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+         bounds: PixelRegion,
+     ) -> Option<Box<dyn SyncHandle>> {
+         let texture = as_texture(&handle);
++        texture.bump();
+ 
+         let extent = wgpu::Extent3d {
+             width: texture.texture.width(),
+@@ -870,6 +927,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+     ) -> Option<Box<dyn SyncHandle>> {
+         let source_texture = as_texture(&source);
+         let dest_texture = as_texture(&destination);
++        dest_texture.bump();
+ 
+         let copy_area = PixelRegion::for_whole_size(
+             dest_texture.texture.width(),
+@@ -976,7 +1034,10 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+             crate::pixel_bender::temporary_texture_format_for_channels(output_channels as u32);
+ 
+         let target_handle = match target {
+-            PixelBenderTarget::Bitmap(handle) => handle.clone(),
++            PixelBenderTarget::Bitmap(handle) => {
++                as_texture(handle).bump();
++                handle.clone()
++            }
+             PixelBenderTarget::Bytes { width, height } => {
+                 let extent = wgpu::Extent3d {
+                     width: *width,
+@@ -1010,6 +1071,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+                     clamped_linear: Default::default(),
+                     clamped_nearest: Default::default(),
+                     copy_count: Cell::new(0),
++                    generation: Cell::new(0),
+                 }))
+             }
+         };
+@@ -1171,6 +1233,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+             clamped_linear: Default::default(),
+             clamped_nearest: Default::default(),
+             copy_count: Cell::new(0),
++            generation: Cell::new(0),
+         })))
+     }
+ 
+diff --git a/render/wgpu/src/blend.rs b/render/wgpu/src/blend.rs
+index 5981f13a..2dd0e51e 100644
+--- a/render/wgpu/src/blend.rs
++++ b/render/wgpu/src/blend.rs
+@@ -5,6 +5,8 @@ use swf::BlendMode;
+ 
+ #[derive(Enum, Debug, Copy, Clone)]
+ pub enum ComplexBlend {
++    /// No es una mezcla de Flash: reemplaza el recuadro por mezclas ya resueltas (ver `Surface::resolve_blends`)
++    Patch,
+     Multiply,   // Can't be trivial, 0 alpha is special case
+     Lighten,    // Might be trivial but I can't reproduce the right colors
+     Darken,     // Might be trivial but I can't reproduce the right colors
+diff --git a/render/wgpu/src/context3d/mod.rs b/render/wgpu/src/context3d/mod.rs
+index 63acceba..6fb49b56 100644
+--- a/render/wgpu/src/context3d/mod.rs
++++ b/render/wgpu/src/context3d/mod.rs
+@@ -118,6 +118,7 @@ impl WgpuContext3D {
+                 view: dummy_texture.create_view(&Default::default()),
+                 texture: dummy_texture,
+                 copy_count: Cell::new(0),
++                generation: Cell::new(0),
+             }))
+         };
+ 
+@@ -664,6 +665,7 @@ impl Context3D for WgpuContext3D {
+                         clamped_linear: Default::default(),
+                         clamped_nearest: Default::default(),
+                         copy_count: Cell::new(0),
++                        generation: Cell::new(0),
+                     }));
+                     self.front_buffer_raw_texture_handle = BitmapHandle(Arc::new(Texture {
+                         view: self.front_buffer_resolve_texture_view.clone().unwrap(),
+@@ -673,6 +675,7 @@ impl Context3D for WgpuContext3D {
+                         clamped_linear: Default::default(),
+                         clamped_nearest: Default::default(),
+                         copy_count: Cell::new(0),
++                        generation: Cell::new(0),
+                     }));
+                 } else {
+                     // In non-multisample mode, we don't have a separate resolve buffer,
+@@ -686,6 +689,7 @@ impl Context3D for WgpuContext3D {
+                         clamped_linear: Default::default(),
+                         clamped_nearest: Default::default(),
+                         copy_count: Cell::new(0),
++                        generation: Cell::new(0),
+                     }));
+                     self.front_buffer_raw_texture_handle = BitmapHandle(Arc::new(Texture {
+                         view: self.front_buffer_texture_view.clone().unwrap(),
+@@ -695,6 +699,7 @@ impl Context3D for WgpuContext3D {
+                         clamped_linear: Default::default(),
+                         clamped_nearest: Default::default(),
+                         copy_count: Cell::new(0),
++                        generation: Cell::new(0),
+                     }));
+                     self.current_texture_resolve_view = None;
+                 }
+diff --git a/render/wgpu/src/lib.rs b/render/wgpu/src/lib.rs
+index b6fc744b..77d76b10 100644
+--- a/render/wgpu/src/lib.rs
++++ b/render/wgpu/src/lib.rs
+@@ -44,6 +44,7 @@ mod filters;
+ mod layouts;
+ mod mesh;
+ mod shaders;
++mod static_layers;
+ mod surface;
+ 
+ impl BitmapHandleImpl for Texture {}
+@@ -264,9 +265,15 @@ pub struct Texture {
+     clamped_linear: OnceCell<BitmapBinds>,
+     clamped_nearest: OnceCell<BitmapBinds>,
+     copy_count: Cell<u8>,
++    /// Sube cada vez que cambia el contenido (ver `static_layers`).
++    pub(crate) generation: Cell<u32>,
+ }
+ 
+ impl Texture {
++    pub(crate) fn bump(&self) {
++        self.generation.set(self.generation.get().wrapping_add(1));
++    }
++
+     pub fn bind_group(
+         &self,
+         repeating: bool,
+diff --git a/render/wgpu/src/mesh.rs b/render/wgpu/src/mesh.rs
+index bb2058f9..ee2c0cb3 100644
+--- a/render/wgpu/src/mesh.rs
++++ b/render/wgpu/src/mesh.rs
+@@ -19,6 +19,8 @@ pub struct Mesh {
+     pub draws: Vec<Draw>,
+     pub vertex_buffer: wgpu::Buffer,
+     pub index_buffer: wgpu::Buffer,
++    /// Límites de los vértices: x mínima, y mínima, x máxima, y máxima. `None` si no dibuja nada.
++    pub bounds: Option<[f32; 4]>,
+ }
+ 
+ impl ShapeHandleImpl for Mesh {}
+diff --git a/render/wgpu/src/pixel_bender.rs b/render/wgpu/src/pixel_bender.rs
+index 015b8d59..1440a74d 100644
+--- a/render/wgpu/src/pixel_bender.rs
++++ b/render/wgpu/src/pixel_bender.rs
+@@ -489,6 +489,7 @@ pub(super) fn run_pixelbender_shader_impl(
+                             clamped_linear: Default::default(),
+                             clamped_nearest: Default::default(),
+                             copy_count: Cell::new(0),
++                            generation: Cell::new(0),
+                         }))
+                     });
+                     *texture = Some(cached_fresh_handle.clone().into());
+diff --git a/render/wgpu/src/shaders.rs b/render/wgpu/src/shaders.rs
+index cfcdda97..e6e21846 100644
+--- a/render/wgpu/src/shaders.rs
++++ b/render/wgpu/src/shaders.rs
+@@ -84,6 +84,7 @@ impl Shaders {
+         );
+ 
+         let blend_shaders = enum_map! {
++            ComplexBlend::Patch => make_shader(device, "blend/patch.wgsl", include_str!("../shaders/blend/patch.wgsl"), max_transforms),
+             ComplexBlend::Multiply => make_shader(device, "blend/multiply.wgsl", include_str!("../shaders/blend/multiply.wgsl"), max_transforms),
+             ComplexBlend::Lighten => make_shader(device, "blend/lighten.wgsl", include_str!("../shaders/blend/lighten.wgsl"), max_transforms),
+             ComplexBlend::Darken => make_shader(device, "blend/darken.wgsl", include_str!("../shaders/blend/darken.wgsl"), max_transforms),
+diff --git a/render/wgpu/src/static_layers.rs b/render/wgpu/src/static_layers.rs
+new file mode 100644
+index 00000000..6f356f5b
+--- /dev/null
++++ b/render/wgpu/src/static_layers.rs
+@@ -0,0 +1,302 @@
++//! Capas estáticas: tramos de la lista de dibujo que no cambian se pintan una vez y se reutilizan.
++//!
++//! Ruffle vuelve a mandar a la GPU todo lo que hay en escena en cada cuadro. En un combate de Ninja Saga son unas
++//! 3 300 llamadas de dibujo, casi todas del fondo vectorial y de los paneles, que están quietos; preparar esas llamadas
++//! es el grueso del JS de cada cuadro. Aquí se compara la lista con las anteriores: un tramo seguido de órdenes que lleva
++//! `MIN_AGE` cuadros igual se dibuja en una textura transparente del tamaño de la pantalla y desde entonces entra como
++//! un solo bitmap, en su mismo lugar de la lista (la mezcla normal es asociativa, así que se ve igual).
++//!
++//! Corrección:
++//! - La clave es un hash exacto de las órdenes (forma o bitmap, transformación, color); si algo cambia, el tramo deja de
++//!   coincidir y se dibuja como siempre en ese mismo cuadro.
++//! - Cada capa guarda copia de sus órdenes, así las direcciones de sus formas y bitmaps no se reutilizan (sin ABA).
++//! - Una textura que cambia sin cambiar de dirección (`BitmapData`, caché de filtros) sube `Texture::generation`.
++//! - Una máscara y su contenido son un bloque indivisible. Lo que depende de lo que hay detrás (add, multiply...) o
++//!   cambia por fuera (Stage3D, shaders) nunca entra en una capa.
++
++use crate::as_texture;
++use crate::mesh::as_mesh;
++use ruffle_render::bitmap::{BitmapHandle, PixelRegion, PixelSnapping};
++use ruffle_render::commands::{Command, CommandList, RenderBlendMode};
++use ruffle_render::static_layers::{STATS, Stats, enabled};
++use ruffle_render::transform::Transform;
++use std::collections::HashMap;
++use std::hash::{BuildHasherDefault, Hasher};
++use std::sync::Arc;
++
++/// Cuadros seguidos sin cambios para considerar quieta una orden (~0.5 s).
++const MIN_AGE: u32 = 36;
++/// Un tramo con menos llamadas de dibujo que esto no compensa una capa.
++const MIN_COST: u32 = 24;
++/// Capas por cuadro (cada una es una textura del tamaño de la pantalla).
++const MAX_LAYERS: usize = 8;
++/// Cuadros que se conserva una capa sin usar.
++const KEEP_UNUSED: u64 = 60;
++
++#[derive(Default)]
++struct PassHasher(u64);
++impl Hasher for PassHasher {
++    fn finish(&self) -> u64 {
++        self.0
++    }
++    fn write(&mut self, _: &[u8]) {
++        unreachable!()
++    }
++    fn write_u64(&mut self, v: u64) {
++        self.0 = v;
++    }
++}
++type U64Map<V> = HashMap<u64, V, BuildHasherDefault<PassHasher>>;
++
++struct Mix(u64);
++impl Mix {
++    #[inline]
++    fn add(&mut self, v: u64) {
++        let x = (self.0 ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
++        self.0 = (x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ (x >> 32);
++    }
++    fn pair(&mut self, a: u32, b: u32) {
++        self.add((u64::from(a) << 32) | u64::from(b));
++    }
++    fn matrix(&mut self, m: &ruffle_render::matrix::Matrix) {
++        self.pair(m.a.to_bits(), m.b.to_bits());
++        self.pair(m.c.to_bits(), m.d.to_bits());
++        self.pair(m.tx.get() as u32, m.ty.get() as u32);
++    }
++    fn transform(&mut self, t: &Transform) {
++        self.matrix(&t.matrix);
++        for c in t.color_transform.mult_rgba_normalized().into_iter().chain(t.color_transform.add_rgba_normalized()) {
++            self.add(u64::from(c.to_bits()));
++        }
++        self.add(t.tz.to_bits());
++        if let Some(p) = &t.perspective_projection {
++            self.add(p.field_of_view.to_bits());
++            self.add(p.center.0.to_bits());
++            self.add(p.center.1.to_bits());
++        }
++    }
++}
++
++/// Suma una orden al hash. Devuelve sus llamadas de dibujo, o `None` si no puede ir en una capa.
++fn hash_command(h: &mut Mix, c: &Command) -> Option<u32> {
++    let mut cost = 1;
++    match c {
++        Command::RenderBitmap { bitmap, transform, smoothing, pixel_snapping, region } => {
++            h.add(1);
++            h.add(Arc::as_ptr(&bitmap.0) as *const () as u64);
++            h.add(as_texture(bitmap).generation.get().into());
++            h.transform(transform);
++            h.pair(u32::from(*smoothing), *pixel_snapping as u32);
++            h.pair(region.x_min, region.y_min);
++            h.pair(region.x_max, region.y_max);
++        }
++        Command::RenderShape { shape, transform } => {
++            h.add(2);
++            h.add(Arc::as_ptr(&shape.0) as *const () as u64);
++            h.transform(transform);
++            cost = as_mesh(shape).draws.len() as u32;
++        }
++        Command::DrawRect { color, matrix } | Command::DrawLine { color, matrix } | Command::DrawLineRect { color, matrix } => {
++            h.add(match c {
++                Command::DrawRect { .. } => 3,
++                Command::DrawLine { .. } => 4,
++                _ => 5,
++            });
++            h.add(color.to_rgba().into());
++            h.matrix(matrix);
++        }
++        Command::PushMask => h.add(6),
++        Command::ActivateMask => h.add(7),
++        Command::DeactivateMask => h.add(8),
++        Command::PopMask => h.add(9),
++        Command::RenderAlphaMask { maskee_commands, mask_commands } => {
++            h.add(10);
++            cost += hash_list(h, maskee_commands)?;
++            h.add(11);
++            cost += hash_list(h, mask_commands)?;
++        }
++        Command::Blend(list, RenderBlendMode::Builtin(swf::BlendMode::Normal)) => {
++            h.add(12);
++            cost += hash_list(h, list)?;
++        }
++        Command::Blend(..) | Command::RenderStage3D { .. } => return None,
++    }
++    Some(cost)
++}
++fn hash_list(h: &mut Mix, list: &CommandList) -> Option<u32> {
++    h.add(list.commands.len() as u64);
++    list.commands.iter().try_fold(0, |n, c| Some(n + hash_command(h, c)?))
++}
++
++/// Bloque indivisible: una orden suelta o una máscara completa con su contenido.
++struct Item {
++    range: std::ops::Range<usize>,
++    hash: u64,
++    cost: u32,
++    age: u32,
++}
++
++struct Layer {
++    bitmap: BitmapHandle,
++    _commands: CommandList,
++    last_use: u64,
++}
++
++/// Capa que hay que pintar antes que el cuadro.
++pub struct NewLayer {
++    pub bitmap: BitmapHandle,
++    pub commands: CommandList,
++}
++
++#[derive(Default)]
++pub struct StaticLayers {
++    ages: U64Map<u32>,
++    layers: U64Map<Layer>,
++    /// Tramos vistos en el cuadro anterior: solo se pinta una capa cuando el tramo se repite.
++    candidates: U64Map<()>,
++    free: Vec<BitmapHandle>,
++    size: (u32, u32),
++    samples: u32,
++    frame: u64,
++}
++
++impl StaticLayers {
++    fn clear(&mut self) {
++        *self = Self { frame: self.frame, ..Default::default() };
++    }
++
++    /// Cambia los tramos quietos de `list` por su capa. `create` da una textura vacía del tamaño de la pantalla.
++    pub fn apply(
++        &mut self,
++        list: CommandList,
++        size: (u32, u32),
++        samples: u32,
++        mut create: impl FnMut() -> Option<BitmapHandle>,
++    ) -> (CommandList, Vec<NewLayer>) {
++        if !enabled() {
++            if !self.ages.is_empty() {
++                self.clear();
++            }
++            return (list, Vec::new());
++        }
++        if self.size != size || self.samples != samples {
++            self.clear();
++            self.size = size;
++            self.samples = samples;
++        }
++        self.frame += 1;
++
++        let items = self.items(&list);
++        let mut stats = Stats { total: items.iter().map(|i| i.cost).sum(), ..Default::default() };
++        // Tramos seguidos de bloques quietos, del más caro al más barato.
++        let mut runs: Vec<(u32, std::ops::Range<usize>, u64)> = Vec::new();
++        let mut start = 0;
++        while start < items.len() {
++            if items[start].age < MIN_AGE {
++                start += 1;
++                continue;
++            }
++            let (mut end, mut cost, mut key) = (start, 0, Mix(0x51ab));
++            while end < items.len() && items[end].age >= MIN_AGE {
++                cost += items[end].cost;
++                key.add(items[end].hash);
++                end += 1;
++            }
++            stats.still += cost;
++            if cost >= MIN_COST {
++                runs.push((cost, items[start].range.start..items[end - 1].range.end, key.0));
++            }
++            start = end;
++        }
++        runs.sort_by_key(|r| std::cmp::Reverse(r.0));
++        runs.truncate(MAX_LAYERS);
++
++        let mut new_layers = Vec::new();
++        let mut replace: Vec<(std::ops::Range<usize>, BitmapHandle)> = Vec::new();
++        let mut candidates = U64Map::default();
++        for (cost, range, key) in runs {
++            if let Some(layer) = self.layers.get_mut(&key) {
++                layer.last_use = self.frame;
++                stats.layered += cost;
++                replace.push((range, layer.bitmap.clone()));
++            } else if new_layers.is_empty() && self.candidates.contains_key(&key) {
++                // Como mucho una capa nueva por cuadro, para repartir el costo.
++                let Some(bitmap) = self.free.pop().or_else(&mut create) else { continue };
++                let mut commands = CommandList::new();
++                commands.commands = list.commands[range.clone()].to_vec();
++                as_texture(&bitmap).bump();
++                self.layers.insert(key, Layer { bitmap: bitmap.clone(), _commands: commands.clone(), last_use: self.frame });
++                new_layers.push(NewLayer { bitmap: bitmap.clone(), commands });
++                stats.layered += cost;
++                stats.painted += 1;
++                replace.push((range, bitmap));
++            } else {
++                candidates.insert(key, ());
++            }
++        }
++        self.candidates = candidates;
++        let frame = self.frame;
++        let free = &mut self.free;
++        self.layers.retain(|_, l| {
++            let keep = frame - l.last_use < KEEP_UNUSED;
++            if !keep && free.len() < 2 {
++                free.push(l.bitmap.clone());
++            }
++            keep
++        });
++        stats.layers = self.layers.len() as u32;
++        STATS.with(|s| s.borrow_mut().merge(stats));
++        if replace.is_empty() {
++            return (list, new_layers);
++        }
++
++        replace.sort_by_key(|(r, _)| r.start);
++        let mut out = CommandList::new();
++        let mut commands = list.commands.into_iter().enumerate();
++        let mut pending = replace.into_iter().peekable();
++        while let Some((i, command)) = commands.next() {
++            if let Some((range, bitmap)) = pending.next_if(|(r, _)| r.start == i) {
++                out.commands.push(Command::RenderBitmap {
++                    bitmap,
++                    transform: Transform::default(),
++                    smoothing: false,
++                    pixel_snapping: PixelSnapping::Never,
++                    region: PixelRegion::for_whole_size(size.0, size.1),
++                });
++                for _ in range.start + 1..range.end {
++                    commands.next();
++                }
++            } else {
++                out.commands.push(command);
++            }
++        }
++        (out, new_layers)
++    }
++
++    fn items(&mut self, list: &CommandList) -> Vec<Item> {
++        let mut items = Vec::with_capacity(list.commands.len());
++        let mut ages = U64Map::with_capacity_and_hasher(self.ages.len(), Default::default());
++        let (mut depth, mut start, mut h, mut cost) = (0u32, 0, Mix(0), Some(0u32));
++        for (i, c) in list.commands.iter().enumerate() {
++            if depth == 0 {
++                (start, h, cost) = (i, Mix(0), Some(0));
++            }
++            match c {
++                Command::PushMask => depth += 1,
++                Command::PopMask => depth = depth.saturating_sub(1),
++                _ => {}
++            }
++            let one = hash_command(&mut h, c);
++            cost = cost.and_then(|n| Some(n + one?));
++            if depth == 0 {
++                let age = cost.map_or(0, |_| self.ages.get(&h.0).map_or(0, |a| a.saturating_add(1)));
++                if cost.is_some() {
++                    ages.insert(h.0, age);
++                }
++                items.push(Item { range: start..i + 1, hash: h.0, cost: cost.unwrap_or(1), age });
++            }
++        }
++        self.ages = ages;
++        items
++    }
++}
+diff --git a/render/wgpu/src/surface.rs b/render/wgpu/src/surface.rs
+index 7d40e07a..4643a5fc 100644
+--- a/render/wgpu/src/surface.rs
++++ b/render/wgpu/src/surface.rs
+@@ -1,3 +1,4 @@
++pub mod bounds;
+ pub mod buffers;
+ mod chunk;
+ mod commands;
+@@ -10,6 +11,7 @@ use crate::buffer_pool::TexturePool;
+ use crate::filters::FilterSource;
+ use crate::mesh::Mesh;
+ use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
++use crate::surface::bounds::PixelBox;
+ use crate::surface::buffers::ChunkBuffers;
+ pub use crate::surface::commands::LayerRef;
+ use crate::surface::commands::chunk_blends;
+@@ -21,11 +23,11 @@ use ruffle_render::commands::CommandList;
+ use ruffle_render::pixel_bender_support::{ImageInputTexture, PixelBenderShaderArgument};
+ use ruffle_render::quality::StageQuality;
+ use std::sync::Arc;
+-use target::CommandTarget;
++use target::{BlendBuffer, CommandTarget};
+ use tracing::instrument;
+ use wgpu_profiler::Scope;
+ 
+-use crate::surface::mask::MaskState;
++use crate::surface::mask::{MaskMode, MaskState};
+ use chunk::ChunkBlendMode;
+ 
+ #[derive(Debug)]
+@@ -145,7 +147,22 @@ impl Surface {
+             texture_pool,
+         );
+ 
+-        for chunk in chunks {
++        // Recuadro con mezclas ya resueltas que falta devolver al destino: entra en la siguiente pasada.
++        let mut patch: Option<(PixelBox, BlendBuffer)> = None;
++        let mut chunks = chunks.into_iter().peekable();
++        while let Some(chunk) = chunks.next() {
++            let is_local_blend = |chunk: &Chunk| is_local_blend(chunk, mask_state.mode);
++            if is_local_blend(&chunk) {
++                let mut group = vec![chunk];
++                while let Some(next) = chunks.next_if(is_local_blend) {
++                    group.push(next);
++                }
++                patch = Some(self.resolve_blends(descriptors, texture_pool, draw_encoder, &target, group));
++                if !matches!(chunks.peek(), Some(Chunk::Draw { .. })) {
++                    self.draw_patch(descriptors, texture_pool, draw_encoder, &target, mask_state, patch.take());
++                }
++                continue;
++            }
+             match chunk {
+                 Chunk::Draw {
+                     chunk,
+@@ -178,6 +195,9 @@ impl Surface {
+                         },
+                     );
+                     render_pass.set_bind_group(0, target.globals().bind_group(), &[]);
++                    if let Some(patch) = patch.take() {
++                        self.set_patch(descriptors, &mut render_pass, &patch, needs_stencil.then_some(mask_state));
++                    }
+                     render_pass.set_bind_group(1, &chunk_buffers.bind_group, &[]);
+                     let mut renderer = CommandRenderer::new(
+                         &self.pipelines,
+@@ -194,6 +214,7 @@ impl Surface {
+                     texture,
+                     blend_mode: ChunkBlendMode::Shader(shader),
+                     needs_stencil,
++                    ..
+                 } => {
+                     assert!(!needs_stencil, "Shader blend mode not implemented in masks");
+                     let parent_blend_buffer =
+@@ -230,6 +251,7 @@ impl Surface {
+                     texture,
+                     blend_mode: ChunkBlendMode::Complex(blend_mode),
+                     needs_stencil,
++                    area,
+                 } => {
+                     let parent = match blend_mode {
+                         ComplexBlend::Alpha | ComplexBlend::Erase => {
+@@ -245,45 +267,12 @@ impl Surface {
+                         _ => &target,
+                     };
+ 
++                    // Alpha y Erase siempre traen el recuadro entero (ver `bounds`).
+                     let parent_blend_buffer =
+-                        parent.update_blend_buffer(descriptors, texture_pool, draw_encoder);
++                        copy_area(descriptors, texture_pool, draw_encoder, parent, &area);
+ 
+                     let blend_bind_group =
+-                        descriptors
+-                            .device
+-                            .create_bind_group(&wgpu::BindGroupDescriptor {
+-                                label: create_debug_label!(
+-                                    "Complex blend binds {:?} {}",
+-                                    blend_mode,
+-                                    if needs_stencil {
+-                                        "(with stencil)"
+-                                    } else {
+-                                        "(Stencilless)"
+-                                    }
+-                                )
+-                                .as_deref(),
+-                                layout: &descriptors.bind_layouts.blend,
+-                                entries: &[
+-                                    wgpu::BindGroupEntry {
+-                                        binding: 0,
+-                                        resource: wgpu::BindingResource::TextureView(
+-                                            parent_blend_buffer.view(),
+-                                        ),
+-                                    },
+-                                    wgpu::BindGroupEntry {
+-                                        binding: 1,
+-                                        resource: wgpu::BindingResource::TextureView(
+-                                            texture.view(),
+-                                        ),
+-                                    },
+-                                    wgpu::BindGroupEntry {
+-                                        binding: 2,
+-                                        resource: wgpu::BindingResource::Sampler(
+-                                            descriptors.bitmap_samplers.get_sampler(false, false),
+-                                        ),
+-                                    },
+-                                ],
+-                            });
++                        blend_binds(descriptors, parent_blend_buffer.view(), texture.view());
+ 
+                     let mut render_pass =
+                         draw_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+@@ -318,21 +307,7 @@ impl Surface {
+                         );
+                     }
+ 
+-                    render_pass.set_bind_group(2, &blend_bind_group, &[]);
+-
+-                    render_pass.set_vertex_buffer(
+-                        0,
+-                        descriptors
+-                            .quad
+-                            .vertex_buffer
+-                            .slice(descriptors.quad.vertices_pos.clone()),
+-                    );
+-                    render_pass.set_index_buffer(
+-                        descriptors.quad.index_buffer.slice(..),
+-                        wgpu::IndexFormat::Uint32,
+-                    );
+-
+-                    render_pass.draw_indexed(descriptors.quad.indices_quad.clone(), 0, 0..1);
++                    draw_blend_quad(descriptors, &mut render_pass, &blend_bind_group, &area);
+                 }
+             }
+         }
+@@ -343,6 +318,100 @@ impl Surface {
+         target
+     }
+ 
++    /// Resuelve mezclas complejas seguidas en una textura chica de una muestra, copiada del destino, para no partir la
++    /// pasada principal (a pantalla completa y con MSAA) dos veces por cada mezcla.
++    fn resolve_blends(
++        &self,
++        descriptors: &Descriptors,
++        pool: &mut TexturePool,
++        encoder: &mut wgpu::CommandEncoder,
++        target: &CommandTarget,
++        group: Vec<Chunk>,
++    ) -> (PixelBox, BlendBuffer) {
++        let area = group
++            .iter()
++            .filter_map(|c| match c {
++                Chunk::Blend { area, .. } => Some(*area),
++                Chunk::Draw { .. } => None,
++            })
++            .reduce(|a, b| a.union(&b, self.size))
++            .expect("El grupo trae al menos una mezcla");
++        let resolved = copy_area(descriptors, pool, encoder, target, &area);
++        let pipelines = descriptors.pipelines(1, self.format);
++        for chunk in group {
++            let Chunk::Blend { texture, blend_mode: ChunkBlendMode::Complex(mode), area: at, .. } = chunk else {
++                continue;
++            };
++            let local = PixelBox { x: at.x - area.x, y: at.y - area.y, ..at };
++            let parent = BlendBuffer::new(descriptors, local.size(), self.format, BLEND_USAGE, pool);
++            encoder.copy_texture_to_texture(
++                wgpu::TexelCopyTextureInfo {
++                    origin: local.origin(),
++                    ..resolved.texture().as_image_copy()
++                },
++                parent.texture().as_image_copy(),
++                local.size(),
++            );
++            let binds = blend_binds(descriptors, parent.view(), texture.view());
++            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                label: create_debug_label!("Local blend {:?}", mode).as_deref(),
++                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                    view: resolved.view(),
++                    resolve_target: None,
++                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
++                    depth_slice: None,
++                })],
++                ..Default::default()
++            });
++            pass.set_bind_group(0, target.globals().bind_group(), &[]);
++            pass.set_pipeline(pipelines.complex_blends[mode].stencilless_pipeline());
++            draw_blend_quad(descriptors, &mut pass, &binds, &local);
++        }
++        (area, resolved)
++    }
++
++    /// Pone el recuadro resuelto en la pasada abierta y deja el área de dibujo como estaba. `mask` es el estado de la
++    /// máscara si la pasada lleva plantilla: con una máscara activa solo cambia lo que ella deja ver.
++    fn set_patch(
++        &self,
++        descriptors: &Descriptors,
++        pass: &mut wgpu::RenderPass<'_>,
++        (area, resolved): &(PixelBox, BlendBuffer),
++        mask: Option<MaskState>,
++    ) {
++        let pipeline = &self.pipelines.complex_blends[ComplexBlend::Patch];
++        if let Some(mask) = mask {
++            mask.apply_stencil_reference(pass);
++            pass.set_pipeline(pipeline.pipeline_for(mask.mode));
++        } else {
++            pass.set_pipeline(pipeline.stencilless_pipeline());
++        }
++        let binds = blend_binds(descriptors, resolved.view(), resolved.view());
++        draw_blend_quad(descriptors, pass, &binds, area);
++        pass.set_viewport(0.0, 0.0, self.size.width as f32, self.size.height as f32, 0.0, 1.0);
++    }
++
++    fn draw_patch(
++        &self,
++        descriptors: &Descriptors,
++        pool: &mut TexturePool,
++        encoder: &mut wgpu::CommandEncoder,
++        target: &CommandTarget,
++        mask: MaskState,
++        patch: Option<(PixelBox, BlendBuffer)>,
++    ) {
++        let Some(patch) = patch else { return };
++        let mask = (mask.count > 0).then_some(mask);
++        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++            label: create_debug_label!("Blend patch").as_deref(),
++            color_attachments: &[target.color_attachments()],
++            depth_stencil_attachment: mask.and_then(|_| target.stencil_attachment(descriptors, pool)),
++            ..Default::default()
++        });
++        pass.set_bind_group(0, target.globals().bind_group(), &[]);
++        self.set_patch(descriptors, &mut pass, &patch, mask);
++    }
++
+     pub fn quality(&self) -> StageQuality {
+         self.quality
+     }
+@@ -355,3 +424,77 @@ impl Surface {
+         self.size
+     }
+ }
++
++const BLEND_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
++    .union(wgpu::TextureUsages::COPY_DST)
++    .union(wgpu::TextureUsages::COPY_SRC)
++    .union(wgpu::TextureUsages::RENDER_ATTACHMENT);
++
++/// Mezclas que solo miran y tocan su recuadro.
++fn is_local_blend(chunk: &Chunk, mask: MaskMode) -> bool {
++    matches!(
++        chunk,
++        Chunk::Blend { blend_mode: ChunkBlendMode::Complex(mode), needs_stencil, .. }
++            if !matches!(mode, ComplexBlend::Alpha | ComplexBlend::Erase)
++                && (!needs_stencil || mask == MaskMode::DrawMaskedContent)
++    )
++}
++
++/// Copia un recuadro de lo que lleva pintado `target`.
++fn copy_area(
++    descriptors: &Descriptors,
++    pool: &mut TexturePool,
++    encoder: &mut wgpu::CommandEncoder,
++    target: &CommandTarget,
++    area: &PixelBox,
++) -> BlendBuffer {
++    let copy = BlendBuffer::new(descriptors, area.size(), target.format(), BLEND_USAGE, pool);
++    target.ensure_cleared(encoder);
++    encoder.copy_texture_to_texture(
++        wgpu::TexelCopyTextureInfo {
++            origin: area.origin(),
++            ..target.color_texture().as_image_copy()
++        },
++        copy.texture().as_image_copy(),
++        area.size(),
++    );
++    copy
++}
++
++fn blend_binds(
++    descriptors: &Descriptors,
++    parent: &wgpu::TextureView,
++    current: &wgpu::TextureView,
++) -> wgpu::BindGroup {
++    descriptors.device.create_bind_group(&wgpu::BindGroupDescriptor {
++        label: create_debug_label!("Complex blend binds").as_deref(),
++        layout: &descriptors.bind_layouts.blend,
++        entries: &[
++            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(parent) },
++            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(current) },
++            wgpu::BindGroupEntry {
++                binding: 2,
++                resource: wgpu::BindingResource::Sampler(
++                    descriptors.bitmap_samplers.get_sampler(false, false),
++                ),
++            },
++        ],
++    })
++}
++
++/// Dibuja el cuadrado de una mezcla en `area`; las texturas de `binds` miden lo mismo que ella.
++fn draw_blend_quad(
++    descriptors: &Descriptors,
++    pass: &mut wgpu::RenderPass<'_>,
++    binds: &wgpu::BindGroup,
++    area: &PixelBox,
++) {
++    pass.set_viewport(area.x as f32, area.y as f32, area.width as f32, area.height as f32, 0.0, 1.0);
++    pass.set_bind_group(2, binds, &[]);
++    pass.set_vertex_buffer(
++        0,
++        descriptors.quad.vertex_buffer.slice(descriptors.quad.vertices_pos.clone()),
++    );
++    pass.set_index_buffer(descriptors.quad.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
++    pass.draw_indexed(descriptors.quad.indices_quad.clone(), 0, 0..1);
++}
+diff --git a/render/wgpu/src/surface/bounds.rs b/render/wgpu/src/surface/bounds.rs
+new file mode 100644
+index 00000000..6bb2e788
+--- /dev/null
++++ b/render/wgpu/src/surface/bounds.rs
+@@ -0,0 +1,232 @@
++//! Recuadro que de verdad ocupa una mezcla (`Blend`) o una máscara alfa.
++//!
++//! Ruffle pinta cada mezcla en una textura del tamaño de todo el escenario. En los combates de Ninja Saga hay unas 16
++//! por cuadro y son efectos de menos de 80 px: eran ~30 pasadas a pantalla completa con MSAA y 11 copias de la
++//! pantalla. Con el recuadro, la textura intermedia mide lo que mide el efecto y el resultado es el mismo.
++
++use crate::mesh::as_mesh;
++use ruffle_render::commands::{Command, CommandList, RenderBlendMode};
++use ruffle_render::matrix::Matrix;
++use ruffle_render::transform::Transform;
++use swf::{BlendMode, Twips};
++
++/// Margen por el suavizado de bordes, el ajuste a píxel de los bitmaps y el grosor de las líneas.
++const MARGIN: f32 = 2.0;
++/// Tamaños de las texturas intermedias. Son pocos a propósito: la reserva de texturas guarda una por tamaño distinto.
++const STEPS: [u32; 10] = [64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536];
++
++/// Recuadro en píxeles enteros, siempre dentro del destino.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct PixelBox {
++    pub x: u32,
++    pub y: u32,
++    pub width: u32,
++    pub height: u32,
++}
++
++impl PixelBox {
++    pub fn full(width: u32, height: u32) -> Self {
++        Self { x: 0, y: 0, width, height }
++    }
++
++    fn touches(&self, other: &Self) -> bool {
++        self.x < other.x + other.width
++            && other.x < self.x + self.width
++            && self.y < other.y + other.height
++            && other.y < self.y + self.height
++    }
++
++    pub fn size(&self) -> wgpu::Extent3d {
++        wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 }
++    }
++
++    pub fn origin(&self) -> wgpu::Origin3d {
++        wgpu::Origin3d { x: self.x, y: self.y, z: 0 }
++    }
++
++    /// El recuadro que contiene a los dos, crecido a un tamaño de la lista.
++    pub fn union(&self, other: &Self, full: wgpu::Extent3d) -> Self {
++        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
++        let right = (self.x + self.width).max(other.x + other.width);
++        let bottom = (self.y + self.height).max(other.y + other.height);
++        Self::stepped(x, y, right - x, bottom - y, full.width, full.height)
++    }
++
++    /// La matriz que lleva un cuadrado unitario a este recuadro.
++    pub fn matrix(&self) -> Matrix {
++        Matrix::create_box(
++            self.width as f32,
++            self.height as f32,
++            Twips::from_pixels(self.x.into()),
++            Twips::from_pixels(self.y.into()),
++        )
++    }
++
++    fn stepped(x: u32, y: u32, width: u32, height: u32, full_width: u32, full_height: u32) -> Self {
++        let step = |size: u32, full: u32| {
++            STEPS.iter().copied().find(|s| *s >= size).unwrap_or(full).min(full)
++        };
++        let (width, height) = (step(width, full_width), step(height, full_height));
++        Self { x: x.min(full_width - width), y: y.min(full_height - height), width, height }
++    }
++}
++
++/// Límites en coma flotante mientras se recorre la lista. `known` pasa a falso si algo no se puede acotar.
++struct Extent {
++    min: [f32; 2],
++    max: [f32; 2],
++    known: bool,
++}
++
++impl Extent {
++    fn add(&mut self, m: &Matrix, [x0, y0, x1, y1]: [f32; 4]) {
++        let (tx, ty) = (m.tx.to_pixels() as f32, m.ty.to_pixels() as f32);
++        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
++            let p = [m.a * x + m.c * y + tx, m.b * x + m.d * y + ty];
++            for (i, v) in p.into_iter().enumerate() {
++                self.known &= v.is_finite();
++                self.min[i] = self.min[i].min(v);
++                self.max[i] = self.max[i].max(v);
++            }
++        }
++    }
++
++    fn add_flat(&mut self, t: &Transform, area: [f32; 4]) {
++        self.known &= t.tz == 0.0 && t.perspective_projection.is_none();
++        self.add(&t.matrix, area);
++    }
++
++    fn visit(&mut self, commands: &[Command]) {
++        const UNIT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
++        for command in commands {
++            match command {
++                Command::RenderBitmap { transform, region, .. } => {
++                    self.add_flat(transform, [0.0, 0.0, region.width() as f32, region.height() as f32]);
++                }
++                Command::RenderShape { shape, transform } => {
++                    if let Some(area) = as_mesh(shape).bounds {
++                        self.add_flat(transform, area);
++                    }
++                }
++                Command::DrawRect { matrix, .. }
++                | Command::DrawLine { matrix, .. }
++                | Command::DrawLineRect { matrix, .. } => self.add(matrix, UNIT),
++                Command::RenderAlphaMask { maskee_commands, mask_commands } => {
++                    self.visit(&maskee_commands.commands);
++                    self.visit(&mask_commands.commands);
++                }
++                // Alpha y Erase leen la capa de arriba, que tendría otro tamaño; los shaders y Stage3D, la textura entera.
++                Command::Blend(_, RenderBlendMode::Shader(_))
++                | Command::Blend(_, RenderBlendMode::Builtin(BlendMode::Alpha | BlendMode::Erase))
++                | Command::RenderStage3D { .. } => self.known = false,
++                Command::Blend(inner, _) => self.visit(&inner.commands),
++                Command::PushMask | Command::ActivateMask | Command::DeactivateMask | Command::PopMask => {}
++            }
++        }
++    }
++}
++
++/// Recuadro de lo que dibujan `lists` en un destino de `width`x`height`; `None` si no cae nada dentro.
++pub fn pixel_box(lists: &[&[Command]], width: u32, height: u32) -> Option<PixelBox> {
++    let mut e = Extent { min: [f32::MAX; 2], max: [f32::MIN; 2], known: true };
++    for list in lists {
++        e.visit(list);
++    }
++    if !e.known {
++        return Some(PixelBox::full(width, height));
++    }
++    let low = |v: f32| (v - MARGIN).floor().max(0.0);
++    let (x0, y0) = (low(e.min[0]), low(e.min[1]));
++    let x1 = (e.max[0] + MARGIN).ceil().min(width as f32);
++    let y1 = (e.max[1] + MARGIN).ceil().min(height as f32);
++    if x1 <= x0 || y1 <= y0 {
++        return None;
++    }
++    Some(PixelBox::stepped(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32, width, height))
++}
++
++/// Mueve todo lo que dibuja `list` para que la esquina de `area` quede en el origen.
++pub fn move_to_origin(list: &mut CommandList, area: &PixelBox) {
++    if area.x == 0 && area.y == 0 {
++        return;
++    }
++    let (dx, dy) = (Twips::from_pixels(area.x.into()), Twips::from_pixels(area.y.into()));
++    for command in &mut list.commands {
++        match command {
++            Command::RenderBitmap { transform: Transform { matrix, .. }, .. }
++            | Command::RenderShape { transform: Transform { matrix, .. }, .. }
++            | Command::RenderStage3D { transform: Transform { matrix, .. }, .. }
++            | Command::DrawRect { matrix, .. }
++            | Command::DrawLine { matrix, .. }
++            | Command::DrawLineRect { matrix, .. } => {
++                matrix.tx -= dx;
++                matrix.ty -= dy;
++            }
++            Command::RenderAlphaMask { maskee_commands, mask_commands } => {
++                move_to_origin(maskee_commands, area);
++                move_to_origin(mask_commands, area);
++            }
++            Command::Blend(inner, _) => move_to_origin(inner, area),
++            Command::PushMask | Command::ActivateMask | Command::DeactivateMask | Command::PopMask => {}
++        }
++    }
++}
++
++/// Cuántos dibujos se adelantan como máximo a unas mezclas que esperan.
++const MAX_AHEAD: usize = 64;
++
++/// Junta las mezclas complejas separadas por dibujos que no las tocan (`mezcla, icono, mezcla, icono…`), pasando esos
++/// dibujos adelante. El resultado es el mismo y las mezclas se resuelven en un solo parche, sin partir la pasada.
++pub fn gather_blends(list: &mut CommandList, width: u32, height: u32) {
++    let is_complex = |c: &Command| {
++        matches!(
++            c,
++            Command::Blend(
++                _,
++                RenderBlendMode::Builtin(
++                    BlendMode::Multiply
++                        | BlendMode::Lighten
++                        | BlendMode::Darken
++                        | BlendMode::Difference
++                        | BlendMode::Invert
++                        | BlendMode::Overlay
++                        | BlendMode::HardLight
++                )
++            )
++        )
++    };
++    if list.commands.iter().filter(|c| is_complex(c)).count() < 2 {
++        return;
++    }
++    let mut out = Vec::with_capacity(list.commands.len());
++    let mut waiting: Vec<Command> = vec![];
++    let mut areas: Vec<PixelBox> = vec![];
++    let mut ahead = 0;
++    for command in list.commands.drain(..) {
++        if is_complex(&command) {
++            areas.extend(pixel_box(&[std::slice::from_ref(&command)], width, height));
++            waiting.push(command);
++            continue;
++        }
++        if !waiting.is_empty() {
++            let mask = matches!(
++                command,
++                Command::PushMask | Command::ActivateMask | Command::DeactivateMask | Command::PopMask
++            );
++            let blocked = mask
++                || ahead >= MAX_AHEAD
++                || pixel_box(&[std::slice::from_ref(&command)], width, height)
++                    .is_some_and(|b| areas.iter().any(|a| a.touches(&b)));
++            if blocked {
++                out.append(&mut waiting);
++                areas.clear();
++                ahead = 0;
++            } else {
++                ahead += 1;
++            }
++        }
++        out.push(command);
++    }
++    out.append(&mut waiting);
++    list.commands = out;
++}
+diff --git a/render/wgpu/src/surface/chunk.rs b/render/wgpu/src/surface/chunk.rs
+index 09d45c60..1497d4b0 100644
+--- a/render/wgpu/src/surface/chunk.rs
++++ b/render/wgpu/src/surface/chunk.rs
+@@ -1,5 +1,6 @@
+ use crate::blend::{ComplexBlend, TrivialBlend};
+ use crate::pipelines::Pipelines;
++use crate::surface::bounds::PixelBox;
+ use crate::surface::buffers::{ChunkBufferBuilder, ChunkBuffers, DrawOffsets};
+ use crate::surface::mask::MaskState;
+ use crate::surface::target::PoolOrArcTexture;
+@@ -15,6 +16,8 @@ pub enum Chunk {
+         texture: PoolOrArcTexture,
+         blend_mode: ChunkBlendMode,
+         needs_stencil: bool,
++        /// Dónde va `texture` en el destino; mide lo mismo que ella.
++        area: PixelBox,
+     },
+ }
+ 
+diff --git a/render/wgpu/src/surface/commands.rs b/render/wgpu/src/surface/commands.rs
+index 334384e5..136f3da6 100644
+--- a/render/wgpu/src/surface/commands.rs
++++ b/render/wgpu/src/surface/commands.rs
+@@ -1,9 +1,10 @@
+ use crate::backend::RenderTargetMode;
+-use crate::blend::BlendType;
++use crate::blend::{BlendType, ComplexBlend};
+ use crate::blend::TrivialBlend;
+ use crate::buffer_pool::TexturePool;
+ use crate::mesh::{DrawType, Mesh, as_mesh};
+ use crate::surface::Surface;
++use crate::surface::bounds::{PixelBox, gather_blends, move_to_origin, pixel_box};
+ use crate::surface::buffers::{ChunkBufferBuilder, ChunkBuffers, DrawOffsets, DrawVertices};
+ use crate::surface::chunk::{Chunk, ChunkBlendMode, DrawCommand};
+ use crate::surface::mask::{MaskMode, MaskState};
+@@ -11,7 +12,7 @@ use crate::surface::target::{CommandTarget, PoolOrArcTexture};
+ use crate::{Descriptors, PosUvVertex, as_texture};
+ use ruffle_render::backend::ShapeHandle;
+ use ruffle_render::bitmap::{BitmapHandle, PixelRegion, PixelSnapping};
+-use ruffle_render::commands::{CommandHandler, CommandList, RenderBlendMode};
++use ruffle_render::commands::{Command, CommandHandler, CommandList, RenderBlendMode};
+ use ruffle_render::lines::{emulate_line, emulate_line_rect};
+ use ruffle_render::matrix::Matrix;
+ use ruffle_render::quality::StageQuality;
+@@ -123,7 +124,8 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
+ 
+     /// Replaces every blend with a RenderBitmap, with the subcommands rendered out to a temporary texture
+     /// Every complex blend will be its own item, but every other draw will be chunked together
+-    fn chunk_blends(&mut self, commands: CommandList) -> Vec<Chunk> {
++    fn chunk_blends(&mut self, mut commands: CommandList) -> Vec<Chunk> {
++        gather_blends(&mut commands, self.width, self.height);
+         commands.execute(self);
+ 
+         let current = mem::take(&mut self.current);
+@@ -202,15 +204,120 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
+             }
+         }
+     }
++
++    fn draw_bitmap(
++        &mut self,
++        bitmap: BitmapHandle,
++        mut transform: Transform,
++        smoothing: bool,
++        pixel_snapping: PixelSnapping,
++        region: PixelRegion,
++        blend_mode: TrivialBlend,
++    ) {
++        let texture = as_texture(&bitmap);
++
++        pixel_snapping.apply(&mut transform.matrix);
++        transform.matrix *= Matrix::scale(region.width() as f32, region.height() as f32);
++
++        let binds = texture.bind_group(
++            false,
++            smoothing,
++            &self.descriptors.device,
++            &self.descriptors.bind_layouts.bitmap,
++            bitmap.clone(),
++            &self.descriptors.bitmap_samplers,
++        );
++
++        let command_builder = |draw_offsets| DrawCommand::RenderTexture {
++            _texture: Some(PoolOrArcTexture::Manual((
++                texture.texture.clone(),
++                texture.view.clone(),
++            ))),
++            binds: binds.bind_group.clone(),
++            draw_offsets,
++            blend_mode,
++            render_stage3d: false,
++        };
++
++        let texture_width = texture.texture.width();
++        let texture_height = texture.texture.height();
++
++        if region.x_min == 0
++            && region.y_min == 0
++            && region.width() == texture_width
++            && region.height() == texture_height
++        {
++            // Special case "full texture" so that we can merge subsequent draw calls
++            self.add_to_current(
++                &transform,
++                &mut None,
++                DrawVertices::PosUvQuad,
++                command_builder,
++            );
++        } else {
++            let (u0, u1, v0, v1) = (
++                region.x_min as f32 / texture_width as f32,
++                region.x_max as f32 / texture_width as f32,
++                region.y_min as f32 / texture_height as f32,
++                region.y_max as f32 / texture_height as f32,
++            );
++            let vertices = &[
++                PosUvVertex::new(0.0, 0.0, u0, v0, 1.0),
++                PosUvVertex::new(1.0, 0.0, u1, v0, 1.0),
++                PosUvVertex::new(1.0, 1.0, u1, v1, 1.0),
++                PosUvVertex::new(0.0, 1.0, u0, v1, 1.0),
++            ];
++            self.add_to_current(
++                &transform,
++                &mut None,
++                DrawVertices::CustomPosUvQuad(bytemuck::cast_slice(vertices)),
++                command_builder,
++            );
++        };
++    }
+ }
+ 
+ impl CommandHandler for WgpuCommandHandler<'_, '_> {
+-    fn blend(&mut self, commands: CommandList, blend_mode: RenderBlendMode) {
++    fn blend(&mut self, mut commands: CommandList, blend_mode: RenderBlendMode) {
++        let blend_type = BlendType::from(blend_mode.clone());
++        if self.mask_state.count == 0
++            && let BlendType::Trivial(trivial) = blend_type
++        {
++            // Pintar encima un grupo ya pintado aparte es lo mismo que pintar sus partes, si dentro no hay otra mezcla.
++            if trivial == TrivialBlend::Normal
++                && !commands.commands.iter().any(|c| matches!(c, Command::Blend(..)))
++            {
++                commands.execute(self);
++                return;
++            }
++            // Un solo bitmap se puede sumar directo, sin pasar por otra textura.
++            if let [Command::RenderBitmap { .. }] = commands.commands.as_slice()
++                && let Some(Command::RenderBitmap { bitmap, transform, smoothing, pixel_snapping, region }) =
++                    commands.commands.pop()
++            {
++                self.draw_bitmap(bitmap, transform, smoothing, pixel_snapping, region, trivial);
++                return;
++            }
++        }
++
++        let whole_target = matches!(
++            blend_type,
++            BlendType::Shader(_) | BlendType::Complex(ComplexBlend::Alpha | ComplexBlend::Erase)
++        ) || !matches!(self.mask_state.mode, MaskMode::NoMask | MaskMode::DrawMaskedContent);
++        let area = if whole_target {
++            PixelBox::full(self.width, self.height)
++        } else {
++            match pixel_box(&[&commands.commands], self.width, self.height) {
++                Some(area) => area,
++                None => return,
++            }
++        };
++        move_to_origin(&mut commands, &area);
+         let surface = Surface::new(
+             self.descriptors,
+             self.quality,
+-            self.width,
+-            self.height,
++            area.width,
++            area.height,
+             wgpu::TextureFormat::Rgba8Unorm,
+         );
+         let target_layer = if let RenderBlendMode::Builtin(BlendMode::Layer) = &blend_mode {
+@@ -218,7 +325,6 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
+         } else {
+             self.nearest_layer
+         };
+-        let blend_type = BlendType::from(blend_mode);
+         let clear_color = blend_type.default_color();
+         let target = surface.draw_commands(
+             RenderTargetMode::FreshWithColor(clear_color),
+@@ -248,7 +354,7 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
+         match blend_type {
+             BlendType::Trivial(blend_mode) => {
+                 let transform = Transform {
+-                    matrix: Matrix::scale(target.width() as f32, target.height() as f32),
++                    matrix: area.matrix(),
+                     tz: 0.0,
+                     color_transform: Default::default(),
+                     perspective_projection: None,
+@@ -306,6 +412,7 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
+                     texture: target.take_color_texture(),
+                     blend_mode: chunk_blend_mode,
+                     needs_stencil: self.mask_state.count > 0,
++                    area,
+                 });
+                 self.needs_stencil = self.mask_state.count > 0;
+             }
+@@ -315,71 +422,12 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
+     fn render_bitmap(
+         &mut self,
+         bitmap: BitmapHandle,
+-        mut transform: Transform,
++        transform: Transform,
+         smoothing: bool,
+         pixel_snapping: PixelSnapping,
+         region: PixelRegion,
+     ) {
+-        let texture = as_texture(&bitmap);
+-
+-        pixel_snapping.apply(&mut transform.matrix);
+-        transform.matrix *= Matrix::scale(region.width() as f32, region.height() as f32);
+-
+-        let binds = texture.bind_group(
+-            false,
+-            smoothing,
+-            &self.descriptors.device,
+-            &self.descriptors.bind_layouts.bitmap,
+-            bitmap.clone(),
+-            &self.descriptors.bitmap_samplers,
+-        );
+-
+-        let command_builder = |draw_offsets| DrawCommand::RenderTexture {
+-            _texture: Some(PoolOrArcTexture::Manual((
+-                texture.texture.clone(),
+-                texture.view.clone(),
+-            ))),
+-            binds: binds.bind_group.clone(),
+-            draw_offsets,
+-            blend_mode: TrivialBlend::Normal,
+-            render_stage3d: false,
+-        };
+-
+-        let texture_width = texture.texture.width();
+-        let texture_height = texture.texture.height();
+-
+-        if region.x_min == 0
+-            && region.y_min == 0
+-            && region.width() == texture_width
+-            && region.height() == texture_height
+-        {
+-            // Special case "full texture" so that we can merge subsequent draw calls
+-            self.add_to_current(
+-                &transform,
+-                &mut None,
+-                DrawVertices::PosUvQuad,
+-                command_builder,
+-            );
+-        } else {
+-            let (u0, u1, v0, v1) = (
+-                region.x_min as f32 / texture_width as f32,
+-                region.x_max as f32 / texture_width as f32,
+-                region.y_min as f32 / texture_height as f32,
+-                region.y_max as f32 / texture_height as f32,
+-            );
+-            let vertices = &[
+-                PosUvVertex::new(0.0, 0.0, u0, v0, 1.0),
+-                PosUvVertex::new(1.0, 0.0, u1, v0, 1.0),
+-                PosUvVertex::new(1.0, 1.0, u1, v1, 1.0),
+-                PosUvVertex::new(0.0, 1.0, u0, v1, 1.0),
+-            ];
+-            self.add_to_current(
+-                &transform,
+-                &mut None,
+-                DrawVertices::CustomPosUvQuad(bytemuck::cast_slice(vertices)),
+-                command_builder,
+-            );
+-        };
++        self.draw_bitmap(bitmap, transform, smoothing, pixel_snapping, region, TrivialBlend::Normal);
+     }
+ 
+     fn render_stage3d(&mut self, bitmap: BitmapHandle, mut transform: Transform) {
+@@ -550,12 +598,17 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
+         self.push_command(DrawCommand::SetMask(self.mask_state));
+     }
+ 
+-    fn render_alpha_mask(&mut self, maskee_commands: CommandList, mask_commands: CommandList) {
++    fn render_alpha_mask(&mut self, mut maskee_commands: CommandList, mut mask_commands: CommandList) {
++        let Some(area) = pixel_box(&[&maskee_commands.commands, &mask_commands.commands], self.width, self.height) else {
++            return;
++        };
++        move_to_origin(&mut maskee_commands, &area);
++        move_to_origin(&mut mask_commands, &area);
+         let surface = Surface::new(
+             self.descriptors,
+             self.quality,
+-            self.width,
+-            self.height,
++            area.width,
++            area.height,
+             wgpu::TextureFormat::Rgba8Unorm,
+         );
+ 
+@@ -571,7 +624,6 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
+             self.texture_pool,
+         );
+         maskee.ensure_cleared(self.draw_encoder);
+-        let matrix = Matrix::scale(maskee.width() as f32, maskee.height() as f32);
+         let maskee = maskee.take_color_texture();
+ 
+         let mask = surface.draw_commands(
+@@ -614,7 +666,7 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
+ 
+         self.add_to_current(
+             &Transform {
+-                matrix,
++                matrix: area.matrix(),
+                 tz: 0.0,
+                 color_transform: Default::default(),
+                 perspective_projection: None,
+diff --git a/render/wgpu/src/surface/target.rs b/render/wgpu/src/surface/target.rs
+index 5082d739..b0c15b61 100644
+--- a/render/wgpu/src/surface/target.rs
++++ b/render/wgpu/src/surface/target.rs
+@@ -359,6 +359,10 @@ impl CommandTarget {
+         })
+     }
+ 
++    pub fn format(&self) -> wgpu::TextureFormat {
++        self.format
++    }
++
+     pub fn sample_count(&self) -> u32 {
+         self.sample_count
+     }
 diff --git a/web/src/lib.rs b/web/src/lib.rs
-index b2e5d037..f7ec16ce 100644
+index b2e5d037..6e6ef447 100644
 --- a/web/src/lib.rs
 +++ b/web/src/lib.rs
-@@ -36,6 +36,40 @@ use ui::WebUiBackend;
+@@ -36,6 +36,176 @@ use ui::WebUiBackend;
  use url::Url;
  use wasm_bindgen::convert::FromWasmAbi;
  use wasm_bindgen::prelude::*;
 +
-+/// Ritmo del dibujo con interpolación: dibuja 1 de cada `every` rAF. `every` parte del tope `maxFps` y, en
-+/// modo automático, sube uno si en dos ventanas seguidas de ~1 s más de la mitad de los dibujos llegaron
-+/// tarde (perdieron al menos un refresco), y vuelve a probar bajar tras `backoff` ms sin retrasos
-+/// (2, 4, 8… hasta 16 s). Un tirón suelto (una carga) no cuenta. Mejor 30 parejos que 38 a saltos.
++/// Espera mínima (ms de dibujo parejo) antes de volver a probar una tasa más alta.
++const MIN_BACKOFF: f64 = 2000.0;
++
++/// Ritmo del dibujo con interpolación: dibuja 1 de cada `every` refrescos de la pantalla (120 Hz: 120, 60, 40, 30;
++/// 75 Hz: 75, 37.5), nunca por debajo de 30. Se parte del tope `maxFps` (0 = la tasa de la pantalla).
++///
++/// En automático, `every` sube uno si en 3 de las últimas 4 ventanas de 1 s más del 20% de los dibujos llegó tarde, y
++/// vuelve a bajar tras un rato parejo (`backoff_ms`) si además el JS medido por dibujo cabe en el escalón de arriba.
++/// Un tirón suelto (una carga) no cuenta. "Tarde" es que el primer refresco en que tocaba dibujar llegó después de su
++/// hora. Que toque y no haya nada que dibujar (escena quieta entre ticks) no es un retraso.
 +struct InterpPace {
++    /// Últimos intervalos entre rAF; el periodo de la pantalla es su percentil 20 (los tirones solo alargan).
++    dts: [f64; 60],
++    dt_n: usize,
 +    refresh: f64,
-+    since_render: u32,
-+    adapt_every: u32,
 +    last_render: f64,
++    /// Ya se contó el dibujo en curso (se cuenta en el primer refresco en que tocaba).
++    counted: bool,
++    adapt_every: u32,
 +    win_ms: f64,
 +    win_n: u32,
 +    win_late: u32,
-+    bad_windows: u32,
++    /// Ventanas malas recientes, un bit por ventana.
++    history: u8,
 +    ok_ms: f64,
 +    backoff_ms: f64,
++    /// Tiempo desde la última vez que se subió la tasa: si se cae pronto, la próxima prueba espera más.
++    since_up_ms: f64,
++    /// JS por dibujo, media móvil (ms).
++    work: f64,
 +}
 +
-+thread_local! {
-+    static INTERP_PACE: RefCell<InterpPace> = const {
-+        RefCell::new(InterpPace {
-+            refresh: 16.67,
-+            since_render: 0,
-+            adapt_every: 1,
++impl InterpPace {
++    const fn new() -> Self {
++        Self {
++            dts: [0.0; 60],
++            dt_n: 0,
++            refresh: 1000.0 / 60.0,
 +            last_render: 0.0,
++            counted: false,
++            adapt_every: 1,
 +            win_ms: 0.0,
 +            win_n: 0,
 +            win_late: 0,
-+            bad_windows: 0,
++            history: 0,
 +            ok_ms: 0.0,
-+            backoff_ms: 2000.0,
-+        })
-+    };
++            backoff_ms: MIN_BACKOFF,
++            since_up_ms: f64::MAX,
++            work: 0.0,
++        }
++    }
++
++    fn measure_refresh(&mut self, dt: f64) {
++        if !(2.0..100.0).contains(&dt) {
++            return;
++        }
++        self.dts[self.dt_n % 60] = dt;
++        self.dt_n += 1;
++        if self.dt_n < 12 || !self.dt_n.is_multiple_of(12) {
++            return;
++        }
++        let mut sorted = self.dts;
++        let sorted = &mut sorted[..self.dt_n.min(60)];
++        sorted.sort_by(f64::total_cmp);
++        let refresh = sorted[sorted.len() / 5];
++        if (refresh / self.refresh - 1.0).abs() > 0.15 {
++            // Otra pantalla (o el navegador cambió el tope): se empieza de nuevo.
++            self.adapt_every = 1;
++            self.history = 0;
++            self.ok_ms = 0.0;
++            self.backoff_ms = MIN_BACKOFF;
++        }
++        self.refresh = refresh;
++    }
++
++    /// ¿Toca dibujar en este refresco? Devuelve también el escalón vigente.
++    fn due(&mut self, timestamp: f64, dt: f64, max_fps: f64, auto: bool) -> (bool, u32) {
++        // Si la GPU no contesta en medio segundo se da por perdida la cuenta y se dibuja.
++        if ruffle_render::output::gpu_is_behind() && timestamp - self.last_render > 500.0 {
++            ruffle_render::output::forget_frames();
++        }
++        self.measure_refresh(dt);
++        let base = if max_fps > 0.0 {
++            // Con tolerancia: 60 en una pantalla de 59.9 es cada refresco. En 75 Hz, 60 baja a 37.5.
++            ((1000.0 / max_fps) / self.refresh - 0.05).ceil().max(1.0) as u32
++        } else {
++            1
++        };
++        let max_every = ((1000.0 / 29.0) / self.refresh).floor().max(1.0) as u32;
++        let every = if auto {
++            self.adapt_every.clamp(base, max_every.max(base))
++        } else {
++            base
++        };
++        let elapsed = timestamp - self.last_render;
++        let due = elapsed >= (f64::from(every) - 0.5) * self.refresh
++            && !ruffle_render::output::gpu_is_behind();
++        if auto {
++            if due && !self.counted {
++                self.counted = true;
++                if elapsed < 250.0 {
++                    self.win_n += 1;
++                    if elapsed > (f64::from(every) + 0.5) * self.refresh {
++                        self.win_late += 1;
++                    }
++                }
++            }
++            self.win_ms += dt.clamp(0.0, 100.0);
++            if self.win_ms >= 1000.0 {
++                self.close_window(every, base, max_every);
++            }
++        }
++        (due, every)
++    }
++
++    fn close_window(&mut self, every: u32, base: u32, max_every: u32) {
++        let late = f64::from(self.win_late) / f64::from(self.win_n.max(1));
++        let bad = late > 0.2;
++        self.history = (self.history << 1) | u8::from(bad);
++        self.ok_ms = if late < 0.1 { self.ok_ms + self.win_ms } else { 0.0 };
++        self.since_up_ms += self.win_ms;
++        if (self.history & 0b1111).count_ones() >= 3 && every < max_every {
++            // Si se cae justo después de haber subido, esa tasa no cabe: la próxima prueba espera el doble. Si se cae
++            // por otra cosa (una carga, otro programa), se vuelve a intentar pronto.
++            self.backoff_ms = if self.since_up_ms < 12000.0 {
++                (self.backoff_ms * 2.0).min(30000.0)
++            } else {
++                MIN_BACKOFF
++            };
++            self.adapt_every = every + 1;
++            self.history = 0;
++            self.ok_ms = 0.0;
++        } else if every > base
++            && self.ok_ms >= self.backoff_ms
++            && self.work < 0.85 * f64::from(every - 1) * self.refresh
++        {
++            self.adapt_every = every - 1;
++            self.history = 0;
++            self.ok_ms = 0.0;
++            self.since_up_ms = 0.0;
++        }
++        self.win_ms = 0.0;
++        self.win_n = 0;
++        self.win_late = 0;
++    }
++
++    fn rendered(&mut self, timestamp: f64) {
++        self.last_render = timestamp;
++        self.counted = false;
++    }
++
++    /// Cuánto falta (ms) para el próximo dibujo, si conviene adelantar ya la lógica del siguiente tick: justo después de
++    /// dibujar si se dibuja en cada refresco, o en el refresco libre de en medio si no.
++    fn look_ahead(&self, timestamp: f64, rendered: bool, every: u32) -> Option<f64> {
++        if rendered && every > 1 {
++            return None;
++        }
++        let next = f64::from(every) * self.refresh - (timestamp - self.last_render);
++        Some(next.max(self.refresh))
++    }
++
++    fn worked(&mut self, work: f64) {
++        self.work += (work.min(200.0) - self.work) * 0.05;
++    }
++}
++
++thread_local! {
++    static INTERP_PACE: RefCell<InterpPace> = const { RefCell::new(InterpPace::new()) };
 +}
  use web_sys::{
      AddEventListenerOptions, ClipboardEvent, Element, ErrorEvent, EventTarget, FocusEvent,
      Gamepad as WebGamepad, GamepadButton as WebGamepadButton, HtmlCanvasElement, HtmlElement,
-@@ -1121,6 +1155,9 @@ impl RuffleHandle {
+@@ -1121,6 +1291,10 @@ impl RuffleHandle {
  
      fn tick(self, timestamp: f64) {
          let mut dt = 0.0;
++        let work_start = js_sys::Date::now();
 +        // Interpolación entre ticks (prototipo ns3-interp): se activa con
-+        // `window.__ruffleInterp = { on: true, maxFps: 60 }`.
++        // `window.__ruffleInterp = { on: true }` (maxFps, auto, memo: ver InterpPace y filter_memo).
 +        let mut interp_cfg: Option<JsValue> = None;
          let mut new_dimensions = None;
          let mut gamepad_button_events = Vec::new();
          let _ = self.with_instance_mut(|instance| {
-@@ -1222,7 +1259,21 @@ impl RuffleHandle {
+@@ -1222,7 +1396,21 @@ impl RuffleHandle {
  
              // Store the timestamp of the last tick.
              instance.timestamp = Some(timestamp);
@@ -845,104 +2686,46 @@ index b2e5d037..f7ec16ce 100644
 +                .and_then(|c| js_sys::Reflect::get(c, &JsValue::from_str(key)).ok())
 +        };
 +        let interp_on = get_cfg("on").and_then(|v| v.as_bool()).unwrap_or(false);
-+        let interp_max_fps = get_cfg("maxFps").and_then(|v| v.as_f64()).unwrap_or(60.0);
++        let interp_max_fps = get_cfg("maxFps").and_then(|v| v.as_f64()).unwrap_or(0.0);
 +        let interp_auto = get_cfg("auto").and_then(|v| v.as_bool()).unwrap_or(true);
 +        // Memo de cachés con filtros (filter_memo): encendida salvo `__ruffleInterp.memo = false`.
 +        ruffle_core::filter_memo::set_enabled(get_cfg("memo").and_then(|v| v.as_bool()).unwrap_or(true));
  
          // Tick the Ruffle core.
          let _ = self.with_core_mut(|core| {
-@@ -1243,11 +1294,114 @@ impl RuffleHandle {
+@@ -1243,11 +1431,78 @@ impl RuffleHandle {
                  });
              }
  
 +            ruffle_core::interp::set_enabled(interp_on);
++            ruffle_render::output::set_oversample(get_cfg("resolucion").and_then(|v| v.as_f64()).unwrap_or(1.0));
++            // Capas estáticas (render/wgpu/src/static_layers.rs): encendidas salvo `__ruffleInterp.capas = false`.
++            ruffle_render::static_layers::set_enabled(
++                interp_cfg.is_some() && get_cfg("capas").and_then(|v| v.as_bool()).unwrap_or(true),
++            );
              core.tick(FloatDuration::from_millis(dt));
  
              // Render if the core signals a new frame, or if we resized.
 -            if core.needs_render() || new_dimensions.is_some() {
 +            let mut render = core.needs_render() || new_dimensions.is_some();
++            let mut every = 1;
 +            if interp_on {
 +                let alpha = core.frame_phase() as f32;
 +                ruffle_core::interp::set_alpha(alpha);
-+                let (due, every) = INTERP_PACE.with(|p| {
-+                    let mut p = p.borrow_mut();
-+                    // Periodo de la pantalla: el rAF más corto visto (sube despacio si cambia de pantalla).
-+                    if dt > 2.0 && dt < 100.0 {
-+                        p.refresh = if dt < p.refresh {
-+                            dt
-+                        } else {
-+                            p.refresh + (dt - p.refresh) * 0.002
-+                        };
-+                    }
-+                    p.since_render += 1;
-+                    let base_every = if interp_max_fps > 0.0 {
-+                        ((1000.0 / interp_max_fps) / p.refresh).round().max(1.0) as u32
-+                    } else {
-+                        1
-+                    };
-+                    let every = if interp_auto {
-+                        p.adapt_every.max(base_every)
-+                    } else {
-+                        base_every
-+                    };
-+                    (p.since_render >= every, every)
-+                });
++                let due;
++                (due, every) = INTERP_PACE
++                    .with(|p| p.borrow_mut().due(timestamp, dt, interp_max_fps, interp_auto));
 +                render = new_dimensions.is_some()
 +                    || (due && (core.needs_render() || ruffle_core::interp::moved_last_frame()));
-+                if render && interp_auto {
-+                    INTERP_PACE.with(|p| {
-+                        let mut p = p.borrow_mut();
-+                        p.since_render = 0;
-+                        let interval = timestamp - p.last_render;
-+                        p.last_render = timestamp;
-+                        if interval <= 0.0 || interval > 250.0 {
-+                            return;
-+                        }
-+                        let expected = f64::from(every) * p.refresh;
-+                        p.win_ms += interval;
-+                        p.win_n += 1;
-+                        if interval > expected + p.refresh * 0.5 {
-+                            p.win_late += 1;
-+                        }
-+                        if p.win_ms >= 1000.0 {
-+                            let late = f64::from(p.win_late) / f64::from(p.win_n);
-+                            if late > 0.5 {
-+                                p.bad_windows += 1;
-+                                p.ok_ms = 0.0;
-+                                if p.bad_windows >= 2 && every < 4 {
-+                                    p.adapt_every = every + 1;
-+                                    p.bad_windows = 0;
-+                                    p.backoff_ms = (p.backoff_ms * 2.0).min(16000.0);
-+                                }
-+                            } else {
-+                                p.bad_windows = 0;
-+                                if late < 0.1 {
-+                                    p.ok_ms += p.win_ms;
-+                                }
-+                                if p.adapt_every > 1 && p.ok_ms >= p.backoff_ms {
-+                                    p.adapt_every -= 1;
-+                                    p.ok_ms = 0.0;
-+                                }
-+                            }
-+                            p.win_ms = 0.0;
-+                            p.win_n = 0;
-+                            p.win_late = 0;
-+                        }
-+                    });
-+                } else if render {
-+                    INTERP_PACE.with(|p| {
-+                        let mut p = p.borrow_mut();
-+                        p.since_render = 0;
-+                        p.last_render = timestamp;
-+                    });
-+                }
 +                if let Some(cfg) = &interp_cfg {
 +                    let _ = js_sys::Reflect::set(cfg, &"every".into(), &JsValue::from(every));
 +                }
 +            }
 +            if render {
                  core.render();
++                if interp_on {
++                    INTERP_PACE.with(|p| p.borrow_mut().rendered(timestamp));
++                }
 +                if let Some(cfg) = &interp_cfg {
 +                    let n = ruffle_core::interp::take_interpolated_count();
 +                    let _ = js_sys::Reflect::set(cfg, &"objs".into(), &JsValue::from(n));
@@ -956,6 +2739,16 @@ index b2e5d037..f7ec16ce 100644
 +                    acc("memoBypass", bypass as f64);
 +                    let _ = js_sys::Reflect::set(cfg, &"memoEntries".into(), &JsValue::from(entries as f64));
 +                    let _ = js_sys::Reflect::set(cfg, &"memoMpx".into(), &JsValue::from(mpx as f64));
++                    let layers = ruffle_render::static_layers::STATS.with(|s| *s.borrow());
++                    for (k, v) in [
++                        ("dibujos", layers.total),
++                        ("dibujosQuietos", layers.still),
++                        ("dibujosEnCapa", layers.layered),
++                        ("capasVivas", layers.layers),
++                        ("capasPintadas", layers.painted),
++                    ] {
++                        let _ = js_sys::Reflect::set(cfg, &k.into(), &JsValue::from(v));
++                    }
 +                    let (changed, resets) = ruffle_core::interp::last_tick_stats();
 +                    let _ = js_sys::Reflect::set(cfg, &"changed".into(), &JsValue::from(changed));
 +                    let _ = js_sys::Reflect::set(cfg, &"resets".into(), &JsValue::from(resets));
@@ -964,6 +2757,18 @@ index b2e5d037..f7ec16ce 100644
 +                        &"alpha".into(),
 +                        &JsValue::from(ruffle_core::interp::alpha()),
 +                    );
++                }
++            }
++            if interp_on {
++                // Reparte el trabajo: la lógica del siguiente tick corre ahora y no en el mismo refresco que su dibujo.
++                // Se ve igual (la interpolación muestra ese tick a partir del próximo dibujo).
++                let ahead = INTERP_PACE.with(|p| p.borrow().look_ahead(timestamp, render, every));
++                if let Some(ahead) = ahead {
++                    core.tick_ahead(FloatDuration::from_millis(ahead));
++                }
++                if render {
++                    let work = js_sys::Date::now() - work_start;
++                    INTERP_PACE.with(|p| p.borrow_mut().worked(work));
 +                }
              }
          });

@@ -4,6 +4,11 @@
 # ticks. Deja el paquete web en vendor/ruffle-interp/ (lo sirve ns.mjs; se elige con play.html?ruffle=interp).
 # Incluye core/src/filter_memo.rs: guarda por objeto las texturas ya filtradas (glows del HUD) y las reutiliza
 # cuando el mismo estado se repite (clave = hash exacto de lo que se iba a dibujar): mismo píxel, ~60% menos pasadas.
+# También trae:
+#  - render/wgpu/src/static_layers.rs: lo que lleva 1.5 s quieto se pinta una vez en una textura.
+#  - render/wgpu/src/surface/bounds.rs: cada mezcla (blend) usa una textura de su tamaño y no la del escenario.
+#  - render/src/output.rs: grosor mínimo de línea con resolución interna mayor, y freno si la GPU va atrasada.
+#  - web/src/lib.rs (InterpPace): sigue la tasa de la pantalla y baja parejo (120, 60, 40, 30) si no cabe.
 #
 # Idempotente: si vendor/ruffle-interp/.parche coincide con el hash del parche, no hace nada.
 # Todo queda dentro de RUFFLE_BUILD_DIR (por defecto vendor/ruffle-build/): rustup oficial con su propio
@@ -36,8 +41,9 @@ fi
 
 [ -d "$B/ruffle/.git" ] || git clone --depth 1 --branch "$RUFFLE_TAG" https://github.com/ruffle-rs/ruffle.git "$B/ruffle"
 # Vuelve el código al estado oficial y aplica el parche (no toca node_modules ni target/).
+git -C "$B/ruffle" reset -q
 git -C "$B/ruffle" checkout -q -- .
-git -C "$B/ruffle" clean -fdq -- core web
+git -C "$B/ruffle" clean -fdq -- core render web
 git -C "$B/ruffle" apply "$PATCH"
 
 WASM_BINDGEN_VERSION=$(grep -A1 '^name = "wasm-bindgen"$' "$B/ruffle/Cargo.lock" | sed -n 's/^version = "\(.*\)"$/\1/p')
