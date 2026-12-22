@@ -433,7 +433,7 @@ index 0000000..1bb76d3
 +  };
 +};
 diff --git a/server/index.js b/server/index.js
-index 7dd54b0..8334723 100644
+index 7dd54b0..fbac893 100644
 --- a/server/index.js
 +++ b/server/index.js
 @@ -18,7 +18,7 @@ const chars = require('./chardata');
@@ -664,7 +664,19 @@ index 7dd54b0..8334723 100644
    'FacebookService.getInviteRecord': () => ({
      status: 1, error: null, result: [],
      friendship_kunai: 0,
-@@ -2553,12 +2679,14 @@ const handlers = {
+@@ -2488,9 +2614,10 @@ const handlers = {
+     // Tanpa ini progres misi hanya hidup di memori klien: begitu relogin
+     // server mengirim character_mission kosong dan rantai misi berjenjang
+     // (mis. ujian Chuunin) mengulang dari tahap pertama.
++    // args[11]: 0 si la gano (completeMission), 1 si la perdio o huyo (failMission).
+     const missionId = args && args[8];
+     if (missionId) {
+-      const m = chars.recordMission(missionId);
++      const m = chars.recordMission(missionId, Number(args[11]) !== 1);
+       if (m) {
+         log('   misi selesai: msn' + m.no +
+             '  success=' + m.entry.success +
+@@ -2553,12 +2680,14 @@ const handlers = {
      };
    },
  
@@ -683,7 +695,7 @@ index 7dd54b0..8334723 100644
    },
  
    // Dipanggil layar pembuatan/pemilihan karakter.
-@@ -2753,7 +2881,17 @@ const handlers = {
+@@ -2753,7 +2882,17 @@ const handlers = {
    'SystemService.login': () => ({ status: 1, error: null }),
  };
  
