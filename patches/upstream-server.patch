@@ -1,5 +1,5 @@
 diff --git a/server/chardata.js b/server/chardata.js
-index 90c9928..fa8bad5 100644
+index 90c9928..4633f2c 100644
 --- a/server/chardata.js
 +++ b/server/chardata.js
 @@ -10,6 +10,7 @@ const fs = require('fs');
@@ -153,6 +153,17 @@ index 90c9928..fa8bad5 100644
      // WAJIB string 2 digit, bukan angka. MapBase.initBuildings() merender digit
      // "Season" di gedung Clan/Crew dengan gotoAndStop("d" + charAt(i)) dan loop-nya
      // SELALU 2 iterasi tanpa cek panjang string. Kalau nilainya angka (mis. 0) lalu
+@@ -2930,7 +2955,9 @@ function buildExtraData(c, sessionKey) {
+     senjutsu_system: Number(c && c.senjutsuSystem) || 1,
+     showFanPage: null,
+     showNotice: null,
+-    sje_end_date:                            0,
++    // Días que quedan para hacer el examen Special Jounin en modo difícil (Main.dayleft). Con 0 el panel
++    // dice que ya pasaron los 14 días y solo ofrece el fácil. En este servidor local el plazo no vence.
++    sje_end_date:                            14,
+     // Notice "14 days activation has past..." pada ujian Special Jounin.
+     //
+     // DataParser.parseCharacterData @7581-7587:
 diff --git a/server/eventos.js b/server/eventos.js
 new file mode 100644
 index 0000000..1bb76d3
@@ -343,7 +354,7 @@ index 0000000..1bb76d3
 +  };
 +};
 diff --git a/server/index.js b/server/index.js
-index 7dd54b0..43de67b 100644
+index 7dd54b0..b7b4a36 100644
 --- a/server/index.js
 +++ b/server/index.js
 @@ -18,7 +18,7 @@ const chars = require('./chardata');
@@ -486,7 +497,18 @@ index 7dd54b0..43de67b 100644
    // Notice ujian Special Jounin sudah dilihat. args: [sessionKey]
    //
    // Dikirim Main.SJENoticeOk saat tombol OK di popup ditekan.
-@@ -1301,17 +1391,18 @@ const handlers = {
+@@ -979,6 +1069,10 @@ const handlers = {
+   // MEMORI, jadi tanpa handler ini notice-nya kembali setiap kali halaman
+   // dimuat ulang -- Main.updateMapSideBtn membacanya dari
+   // sje_end_date_notice yang dikirim server.
++  // Al entrar al examen Special Jounin el panel copia sje_end_date de la respuesta a Main.dayleft y
++  // ofrece el modo difícil solo si es distinto de 0. args: [sessionKey]
++  'CharacterService.startSJExam': () => ({ status: 1, error: null, sje_end_date: 14 }),
++
+   'CharacterDAO.watchSJENotice': () => {
+     const hasil = chars.tandaiSJENotice();
+     if (hasil) {
+@@ -1301,17 +1395,18 @@ const handlers = {
  
    // Naikkan level skill bloodline.
    // args (BloodlineProfile.ConfirmUpgrade):
@@ -509,7 +531,7 @@ index 7dd54b0..43de67b 100644
  
      const h = chars.naikkanSkillBloodline(skillId, level, biaya);
      if (!h || h.gagal) {
-@@ -2217,7 +2308,7 @@ const handlers = {
+@@ -2217,7 +2312,7 @@ const handlers = {
  
    'ItemDAO.getCharacterHuntingList': () => ({
      status: 1, error: null,
@@ -518,7 +540,7 @@ index 7dd54b0..43de67b 100644
      hunting_cost: 0,
      update_time: 0,
      get_hunting_passport: 1,
-@@ -2553,12 +2644,14 @@ const handlers = {
+@@ -2553,12 +2648,14 @@ const handlers = {
      };
    },
  
@@ -537,7 +559,7 @@ index 7dd54b0..43de67b 100644
    },
  
    // Dipanggil layar pembuatan/pemilihan karakter.
-@@ -2753,7 +2846,17 @@ const handlers = {
+@@ -2753,7 +2850,17 @@ const handlers = {
    'SystemService.login': () => ({ status: 1, error: null }),
  };
  
