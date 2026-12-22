@@ -56,6 +56,9 @@
   <label title="Suavizado de bordes (MSAA). Menos es más ligero para la GPU. Se aplica al recargar.">Bordes
     <select id="bordes"><option value="high">Suaves (4x)</option><option value="medium">Medios (2x)</option><option value="low">Sin suavizar</option></select>
   </label>
+  <label id="luz-caja" title="Volumen y luz en los personajes (prototipo). Necesita el Ruffle propio." hidden>Personajes
+    <select id="luz"><option value="0">Originales</option><option value="1">Luz sobria</option><option value="2">Luz marcada</option></select>
+  </label>
   <label title="Frames por segundo que dibuja el juego (va a 24)"><input type="checkbox" id="verfps">FPS<output id="fps" hidden></output></label>
   <span id="aviso" role="status"></span>
 </nav>
@@ -153,6 +156,13 @@
     guardar('ns-nitidez-fija', '1'); // elegida a mano: el ajuste automático ya no la toca
     player.focus();
   };
+  // Luz de personajes (ruffle_core::luz, solo en el Ruffle propio). Ruffle lee window.__ruffleLuz en cada frame.
+  const luz = document.getElementById('luz');
+  document.getElementById('luz-caja').hidden = !window.__ruffleInterp;
+  luz.value = params.get('luz') || leer('ns-luz') || '0';
+  if (!luz.value) luz.value = '0';
+  window.__ruffleLuz = { nivel: Number(luz.value) };
+  luz.onchange = () => { window.__ruffleLuz.nivel = Number(luz.value); guardar('ns-luz', luz.value); player.focus(); };
   document.getElementById('reload').onclick = event => { event.preventDefault(); location.reload(); };
 
   // Ruffle usa clientWidth/clientHeight (enteros). Si el reproductor mide fracciones de píxel o empieza
