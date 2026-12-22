@@ -1,5 +1,5 @@
 diff --git a/server/chardata.js b/server/chardata.js
-index 90c9928..4633f2c 100644
+index 90c9928..2606440 100644
 --- a/server/chardata.js
 +++ b/server/chardata.js
 @@ -10,6 +10,7 @@ const fs = require('fs');
@@ -122,7 +122,68 @@ index 90c9928..4633f2c 100644
    if (!key) return null;
    const c = all[key];
    const n = Math.max(1, Number(jumlah) || 1);
-@@ -1346,8 +1364,10 @@ function hitungRank(c) {
+@@ -713,6 +731,60 @@ function addItem(itemId, jumlah, hargaGold, hargaToken) {
+   return c;
+ }
+ 
++/* ===================== TIENDA DE ESTILO ==============================
++ *
++ * panels/style_shop.swf (clase StyleShop) y Token de code_library.swf:
++ *   CharacterManagement.buyHair    [sesión, seq, hash, "hairN"]  cuenta gratis: compra y se lo pone
++ *   CharacterManagement.changeHair [sesión, seq, hash, "hairN"]  emblema (o ya comprado): se lo pone
++ *   CharacterDAO.changeAppearance  [sesión, charId, swfPelo, idxColorPelo, idxColorPiel]
++ * Con buyHair y changeHair el cliente agrega el peinado a su lista (invHair); aquí también.
++ * El cliente guarda el peinado como "hair_" + swfName y el servidor solo el swfName ("17_0").
++ * Los colores son índices de Data.getHairColorArr() y Data.getSkinColorArr() (20 cada una):
++ * parseRawCharacter hace getHairColorArr()[character_hair_color]. Si el panel no encuentra el
++ * color actual en la tabla manda -1; ese valor (o cualquiera fuera de rango) se ignora.
++ * Los tokens los descuenta el cliente (Token.buyHairResponse); el saldo es de la cuenta. */
++const { HAIR_DATA } = require('./hairdata');
++const RAMBUT = new Map(HAIR_DATA.map(h => [h.id, h]));
++const SWF_RAMBUT = new Set(HAIR_DATA.map(h => h.swfName));
++const JUMLAH_WARNA = 20;
++
++function indeksWarna(v) {
++  const n = Number(v);
++  return Number.isInteger(n) && n >= 0 && n < JUMLAH_WARNA ? n : null;
++}
++
++function pasangRambut(hairId) {
++  const h = RAMBUT.get(String(hairId));
++  if (!h) return null;
++  const all = load();
++  const key = activeKey(all);
++  if (!key) return null;
++  const c = all[key];
++  const num = h.id.replace(/^hair/, '');
++  if (!Array.isArray(c.hairs)) c.hairs = [];
++  if (!c.hairs.includes(num)) c.hairs.push(num);
++  c.hair = h.swfName;
++  all[key] = c;
++  save(all);
++  return c;
++}
++
++function ubahPenampilan(swfRambut, warnaRambut, warnaKulit) {
++  const all = load();
++  const key = activeKey(all);
++  if (!key) return null;
++  const c = all[key];
++  const swf = String(swfRambut || '');
++  if (SWF_RAMBUT.has(swf)) c.hair = swf;
++  const wr = indeksWarna(warnaRambut);
++  if (wr !== null) c.hair_color = wr;
++  const wk = indeksWarna(warnaKulit);
++  if (wk !== null) c.skin_color = wk;
++  all[key] = c;
++  save(all);
++  return c;
++}
++
+ /* ===================== PET ==========================================
+  *
+  * Klien membangun daftar pet dari field `player_pet` di respons
+@@ -1346,8 +1418,10 @@ function hitungRank(c) {
    if (semuaTuntas(m, EXAM_JOUNIN)) seharusnya = 4;      // JOUNIN
    if (semuaTuntas(m, EXAM_SPECIAL_JOUNIN) ||
        semuaTuntas(m, EXAM_SPECIAL_JOUNIN_EASY)) seharusnya = 6;   // SPECIAL_JOUNIN
@@ -135,7 +196,17 @@ index 90c9928..4633f2c 100644
    return Math.max(sekarang, seharusnya);
  }
  
-@@ -2891,9 +2911,14 @@ function buildExtraData(c, sessionKey) {
+@@ -2612,6 +2686,9 @@ function rawCharacter(c, sessionKey) {
+   r.character_face   = String(c.face);
+   r.character_hair   = String(c.hair);
+   r.character_skin_color = Number(c.skin_color);
++  // Índice de Data.getHairColorArr() guardado por la tienda de estilo; sin él queda [] y
++  // el cliente usa DEFAULT_HAIR_COLOR.
++  if (indeksWarna(c.hair_color) !== null) r.character_hair_color = Number(c.hair_color);
+ 
+   // Riwayat misi yang sudah diselesaikan. Format dibaca DataParser.parseRawCharacter:
+   //   antar-misi dipisah ','  dan tiap entri 4 bagian dipisah ':' ->
+@@ -2891,9 +2968,14 @@ function buildExtraData(c, sessionKey) {
      requests:                                [],
      roulette_allowed:                        true,
      sakura_event: null,
@@ -153,7 +224,7 @@ index 90c9928..4633f2c 100644
      // WAJIB string 2 digit, bukan angka. MapBase.initBuildings() merender digit
      // "Season" di gedung Clan/Crew dengan gotoAndStop("d" + charAt(i)) dan loop-nya
      // SELALU 2 iterasi tanpa cek panjang string. Kalau nilainya angka (mis. 0) lalu
-@@ -2930,7 +2955,9 @@ function buildExtraData(c, sessionKey) {
+@@ -2930,7 +3012,9 @@ function buildExtraData(c, sessionKey) {
      senjutsu_system: Number(c && c.senjutsuSystem) || 1,
      showFanPage: null,
      showNotice: null,
@@ -164,6 +235,14 @@ index 90c9928..4633f2c 100644
      // Notice "14 days activation has past..." pada ujian Special Jounin.
      //
      // DataParser.parseCharacterData @7581-7587:
+@@ -3022,6 +3106,7 @@ module.exports = {
+   setActiveCharacter, getActiveId, characterById, hitungRank,
+   createCharacter, firstCharacter, listCharacters,
+   setElements, addItem, removeItem, addSkill, setEquip, kantongDari,
++  HAIR_DATA, pasangRambut, ubahPenampilan,
+   addPet, removePet, setPetEquipped, listPets, daftarPet, xpPetUntukLevel,
+   petBuyResult, bayarPet, petAsset, petById, PET_DATA,
+   petBisaBertarung, skillPetTerlatih, latihSkillPet, biayaLatih,
 diff --git a/server/eventos.js b/server/eventos.js
 new file mode 100644
 index 0000000..1bb76d3
@@ -354,7 +433,7 @@ index 0000000..1bb76d3
 +  };
 +};
 diff --git a/server/index.js b/server/index.js
-index 7dd54b0..b7b4a36 100644
+index 7dd54b0..8334723 100644
 --- a/server/index.js
 +++ b/server/index.js
 @@ -18,7 +18,7 @@ const chars = require('./chardata');
@@ -540,7 +619,52 @@ index 7dd54b0..b7b4a36 100644
      hunting_cost: 0,
      update_time: 0,
      get_hunting_passport: 1,
-@@ -2553,12 +2648,14 @@ const handlers = {
+@@ -2239,11 +2334,42 @@ const handlers = {
+     status: 1, error: null, result: [], data: {},
+   }),
+ 
+-  'CharacterManagement.getInvHair': () => ({
++  'CharacterManagement.getInvHair': () => {
++    const c = chars.characterById(chars.getActiveId()) || chars.firstCharacter();
++    return {
++      status: 1, error: null, result: [],
++      inv_hair: (c && Array.isArray(c.hairs) ? c.hairs : []).map(String),
++    };
++  },
++
++  // Tienda de estilo: StyleShop.getHairDataResponse hace parseHairData(response.hair_data)
++  // y luego getInvHair(). Sin hair_data, parseHairData lee null.length (#1009) y el panel
++  // se queda en blanco. Ver la sección TIENDA DE ESTILO de chardata.js.
++  'SystemData.getHairData': () => ({
+     status: 1, error: null, result: [],
+-    inv_hair: [],
++    hair_data: chars.HAIR_DATA,
+   }),
+ 
++  'CharacterManagement.buyHair': (args) => {
++    const c = chars.pasangRambut(args && args[3]);
++    log(c ? '   compra peinado ' + args[3] + ' -> hair=' + c.hair + '  hairs=[' + c.hairs.join(',') + ']'
++          : '   compra peinado: id desconocido ' + JSON.stringify(args && args[3]));
++    return { status: 1, error: null, result: 1 };
++  },
++
++  'CharacterManagement.changeHair': (args) => {
++    const c = chars.pasangRambut(args && args[3]);
++    log(c ? '   cambia peinado ' + args[3] + ' -> hair=' + c.hair + '  hairs=[' + c.hairs.join(',') + ']'
++          : '   cambia peinado: id desconocido ' + JSON.stringify(args && args[3]));
++    return { status: 1, error: null, result: 1 };
++  },
++
++  'CharacterDAO.changeAppearance': (args) => {
++    const c = chars.ubahPenampilan(args && args[2], args && args[3], args && args[4]);
++    if (c) log('   apariencia -> hair=' + c.hair + '  hair_color=' + c.hair_color + '  skin_color=' + c.skin_color);
++    return { status: 1, error: null, result: 1 };
++  },
++
+   'FacebookService.getInviteRecord': () => ({
+     status: 1, error: null, result: [],
+     friendship_kunai: 0,
+@@ -2553,12 +2679,14 @@ const handlers = {
      };
    },
  
@@ -559,7 +683,7 @@ index 7dd54b0..b7b4a36 100644
    },
  
    // Dipanggil layar pembuatan/pemilihan karakter.
-@@ -2753,7 +2850,17 @@ const handlers = {
+@@ -2753,7 +2881,17 @@ const handlers = {
    'SystemService.login': () => ({ status: 1, error: null }),
  };
  
