@@ -7,7 +7,8 @@ Uso:
 Que cambia en el panel:
 - Pestana Historia (sprite `menu1`): un boton mas, `btnGrade_L`, debajo de los cuatro que ya hay. Es otra
   instancia del boton rojo (`btnGrade_1`), asi que no agrega arte. El marco del tablero se alarga hacia
-  abajo para que quepa; los demas botones no se mueven.
+  abajo y los cinco (S, A, B, C, Leyendas) se reparten dentro con la misma escala, alineados por el dibujo y
+  a la misma distancia. La flecha del nivel 1 (`arrowMc1`) sigue a Grado C. La pestana Special no cambia.
 - onGradeList: le pone el texto y la ayuda. Desde el nivel 60 abre la lista; antes se ve apagado como
   `btnGrade_6` y al tocarlo sale el aviso de nivel insuficiente que usan los otros grados.
 - gotoMissionList: `btnGrade_L` junta todas las misiones de grado "L", en orden de id.
@@ -40,7 +41,14 @@ ARTE = 'btnGrade_1'          # boton rojo de la pestana Special; su pergamino de
 COLOR_LISTA = 'orange'
 
 TWIP = 20
-BOTON_X, BOTON_Y, BOTON_ESCALA = 36.2, 347.4, 1.3         # dentro de menu1, en pixeles; los otros van a 1.5837
+FORMAS = (2, 22, 32, 83)     # DefineShape, 2, 3 y 4
+# Los botones de menu1 de arriba abajo. Medidas en pixeles de menu1 y del dibujo, no del origen del boton: el arte
+# de Grado S empieza en otro punto que el de los demas.
+FILAS = ('btnGrade_5', 'btnGrade_2', 'btnGrade_3', 'btnGrade_4', BOTON)
+ESCALA_X, ESCALA_Y = 1.5837, 1.5832                       # las que ya traian A y B
+FILA_X, FILA_Y, FILA_PASO = 0.0, -28.7, 89.3              # izquierda y arriba de Grado S; el paso es el de siempre
+INTERIOR_Y = (-47.6, 418.5)                               # hueco del marco, sin su borde
+FLECHA, FLECHA_DY = 'arrowMc1', 129.95                    # menos la altura del dibujo de Grado C
 BOTON_PROFUNDIDAD = 37                                    # libre: menu1 usa 1, 10, 19 y 28
 MARCO_PROFUNDIDAD, MARCO_ESCALA_Y = 20, 0.93              # original 0.8602
 
@@ -347,11 +355,61 @@ def sprite_con(swf, *nombres):
     return hay[0]
 
 
+def personaje(t):
+    """(profundidad, id, (sx, sy, x, y) en pixeles) de un PlaceObject2/3 que coloca un personaje con matriz."""
+    d, p = t.data, 1 if t.code == 26 else 2
+    exige(d[0] & 0x07 == 0x06 and (t.code == 26 or not d[1] & 0x18), 'un PlaceObject no es el esperado')
+    sx, sy, _, _, x, y = T.read_matrix(d, p + 4)
+    return (*struct.unpack_from('<HH', d, p), (sx, sy, x / TWIP, y / TWIP))
+
+
+def primer_cuadro(sprite):
+    corte = next(i for i, t in enumerate(sprite.children) if t.code == 1)
+    return sorted((personaje(t) for t in sprite.children[:corte] if t.code in (26, 70)), key=lambda c: c[0])
+
+
+def en_padre(caja, m):
+    """La caja (izquierda, derecha, arriba, abajo) puesta con la matriz m."""
+    return caja[0] * m[0] + m[2], caja[1] * m[0] + m[2], caja[2] * m[1] + m[3], caja[3] * m[1] + m[3]
+
+
+def caja(swf, i):
+    """Caja en pixeles de una forma, o de lo que coloca el primer cuadro de un sprite."""
+    t = next(t for t in swf.tags if t.code in (*FORMAS, T.DEFINE_SPRITE) and struct.unpack_from('<H', t.data)[0] == i)
+    if t.code in FORMAS:
+        return tuple(v / TWIP for v in T.read_rect(t.data, 2)[0])
+    cajas = [en_padre(caja(swf, c), m) for _, c, m in primer_cuadro(t)]
+    return tuple(f(c[k] for c in cajas) for k, f in enumerate((min, max, min, max)))
+
+
+def dibujo(swf, boton):
+    """Caja del pergamino de un boton colocado: su capa de hasta abajo (encima van brillos con mascara y el texto)."""
+    sprite = next(t for t in swf.tags if t.code == T.DEFINE_SPRITE and t.data[:2] == boton.data[3:5])
+    _, i, m = primer_cuadro(sprite)[0]
+    return en_padre(caja(swf, i), m)
+
+
+def letra(swf, boton):
+    """(escala x, escala y, alto de fuente) del texto de un boton, ya con la escala del boton."""
+    sprite = next(t for t in swf.tags if t.code == T.DEFINE_SPRITE and t.data[:2] == boton.data[3:5])
+    txt = colocados(sprite)['txt']
+    campo = next(t for t in swf.tags if t.code == 37 and t.data[:2] == txt.data[3:5]).data
+    _, _, b = personaje(boton)
+    _, _, m = personaje(txt)
+    # Tras la caja van dos bytes de banderas, la fuente (2) y su alto (2).
+    return round(b[0] * m[0], 3), round(b[1] * m[1], 3), struct.unpack_from('<H', campo, T.rect_end(campo, 2) + 4)[0] / TWIP
+
+
+def con_matriz(t, *m):
+    """El mismo PlaceObject2 con otra matriz."""
+    exige(t.code == 26 and t.data[0] & 0x07 == 0x06, 'un PlaceObject no es el esperado')
+    return t.data[:5] + matriz(*m) + t.data[T.matrix_end(t.data, 5):]
+
+
 def tag_boton(swf):
-    """PlaceObject2 del boton nuevo: el personaje de btnGrade_1 con nombre propio."""
+    """PlaceObject2 del boton nuevo: el personaje de btnGrade_1 con nombre propio. poner_filas le da su lugar."""
     arte = colocados(sprite_con(swf, ARTE, 'btnGrade_6'))[ARTE].data
-    return T.Tag(26, struct.pack('<BH', 0x26, BOTON_PROFUNDIDAD) + arte[3:5]
-                 + matriz(BOTON_ESCALA, BOTON_ESCALA, BOTON_X, BOTON_Y) + BOTON.encode() + b'\0')
+    return T.Tag(26, struct.pack('<BH', 0x26, BOTON_PROFUNDIDAD) + arte[3:5] + matriz(1, 1, 0, 0) + BOTON.encode() + b'\0')
 
 
 def tag_marco(swf):
@@ -374,8 +432,23 @@ def poner_boton(swf):
 def poner_marco(swf):
     t = tag_marco(swf)
     exige(t.data[0] & 0x2F == 0x06, 'el marco del tablero no es el esperado')
-    sx, _, _, _, x, y = T.read_matrix(t.data, 5)
-    t.data = t.data[:5] + matriz(sx, MARCO_ESCALA_Y, x / TWIP, y / TWIP) + t.data[T.matrix_end(t.data, 5):]
+    _, _, (sx, _, x, y) = personaje(t)
+    t.data = con_matriz(t, sx, MARCO_ESCALA_Y, x, y)
+
+
+def filas(swf):
+    """Los cinco botones de menu1, de arriba abajo."""
+    puestos = colocados(sprite_con(swf, 'btnGrade_2', 'btnGrade_5'))
+    return [puestos[n] for n in FILAS if n in puestos]
+
+
+def poner_filas(swf):
+    for n, t in enumerate(filas(swf)):
+        x, _, y, _ = dibujo(swf, t)
+        t.data = con_matriz(t, ESCALA_X, ESCALA_Y, FILA_X - x * ESCALA_X, FILA_Y + n * FILA_PASO - y * ESCALA_Y)
+    flecha = colocados(sprite_con(swf, 'menu1', 'menu2'))[FLECHA]
+    _, _, (sx, sy, x, _) = personaje(flecha)
+    flecha.data = con_matriz(flecha, sx, sy, x, FILA_Y + FILAS.index('btnGrade_4') * FILA_PASO + FLECHA_DY)
 
 
 # ---------------------------------------------------------------- comandos
@@ -397,6 +470,7 @@ def con_boton(ruta):
     cuerpos = {panel.metodos[m]: panel.con_bloque(panel.metodos[m], *gancho) for m, gancho in GANCHOS.items()}
     tag.data = tag.data[:inicio] + panel.con(cuerpos)
     poner_boton(swf)
+    poner_filas(swf)
     poner_marco(swf)
     return crudo, crudo if swf.body() == antes else swf.dump()
 
@@ -419,6 +493,9 @@ def estado(ruta):
     _, swf, _, _, panel = abre(ruta)
     boton = colocados(sprite_con(swf, 'btnGrade_2', 'btnGrade_5')).get(BOTON)
     print(f'{BOTON}: {"puesto" if boton else "no esta"}; marco escala Y {T.read_matrix(tag_marco(swf).data, 5)[1]:.4f}')
+    for t in filas(swf):
+        x0, x1, y0, y1 = en_padre(dibujo(swf, t), personaje(t)[2])
+        print(f'{T.place_name(t.code, t.data).decode()}: {x1 - x0:.1f} x {y1 - y0:.1f} en ({x0:.1f}, {y0:.1f})')
     for m in GANCHOS:
         print(f'{m}: {"con" if panel.bloque(panel.metodos[m]) else "sin"} bloque')
     return 0
@@ -436,7 +513,21 @@ def validar(ruta):
     ok(antes == despues, 'el panel trae el boton, el marco y los bloques de esta version')
     _, swf, _, _, panel = abre(ruta)
     boton = colocados(sprite_con(swf, 'btnGrade_2', 'btnGrade_5')).get(BOTON)
-    ok(boton is not None and boton.data == tag_boton(swf).data, f'menu1 coloca {BOTON} con el arte de {ARTE}')
+    ok(boton is not None and boton.data[:5] == tag_boton(swf).data[:5], f'menu1 coloca {BOTON} con el arte de {ARTE}')
+    fila = filas(swf)
+    ok(len(fila) == len(FILAS), f'menu1 tiene los {len(FILAS)} botones')
+    cajas = [en_padre(dibujo(swf, t), personaje(t)[2]) for t in fila]
+    # Tolerancias: un twip (0.05) por redondeo de cada posicion y 0.2 px entre el arte de Grado S y el de los demas.
+    parejo = lambda valores, tolerancia: max(valores) - min(valores) <= tolerancia
+    anchos, altos = [c[1] - c[0] for c in cajas], [c[3] - c[2] for c in cajas]
+    ok(parejo(anchos, 0.2) and parejo(altos, 0.2), f'miden lo mismo: {anchos[0]:.1f} x {altos[0]:.1f}')
+    ok(len({letra(swf, t) for t in fila}) == 1, 'su texto va al mismo tamano')
+    ok(parejo([c[0] for c in cajas], 0.1), 'empiezan en la misma x')
+    pasos = [b[2] - a[2] for a, b in zip(cajas, cajas[1:])]
+    huecos = [b[2] - a[3] for a, b in zip(cajas, cajas[1:])]
+    ok(parejo(pasos, 0.1) and min(huecos) > 0, f'van a la misma distancia: {pasos[0]:.1f}, con {min(huecos):.1f} libres')
+    arriba, abajo = cajas[0][2] - INTERIOR_Y[0], INTERIOR_Y[1] - cajas[-1][3]
+    ok(min(arriba, abajo) > 0 and abs(arriba - abajo) < 1, f'quedan dentro del marco: {arriba:.1f} arriba y {abajo:.1f} abajo')
     for m in GANCHOS:
         metodo = panel.metodos[m]
         codigo, bloque = panel.codigo(metodo), panel.bloque(metodo)
